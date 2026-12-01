@@ -31,6 +31,7 @@ export interface Settings {
   minDepth: number
   maxDepth: number
   edgeSeconds: number
+  extraAxes: boolean
   lead: boolean
   quietSeconds: number
   sessionMinutes: number
@@ -74,6 +75,8 @@ export const DEFAULTS: Settings = {
   minDepth: 20,
   maxDepth: 100,
   edgeSeconds: 15,
+  // Off until the user says so: it moves the device on more than the stroke.
+  extraAxes: false,
   lead: false,
   quietSeconds: 20,
   sessionMinutes: 15,
@@ -258,6 +261,9 @@ export function fields(ctx: PluginContext, fetchFn: FetchFn, deps: FieldDeps): S
     { key: 'minDepth', type: 'slider', label: 'Shortest stroke', min: 0, max: 100, step: 5, unit: '%', default: DEFAULTS.minDepth },
     { key: 'maxDepth', type: 'slider', label: 'Longest stroke', min: 0, max: 100, step: 5, unit: '%', default: DEFAULTS.maxDepth },
     { key: 'edgeSeconds', type: 'slider', label: 'Edge hold', min: 5, max: 60, step: 1, unit: 's', default: DEFAULTS.edgeSeconds },
+
+    { type: 'heading', label: 'Extra axes' },
+    { key: 'extraAxes', type: 'switch', label: 'Extra axes', hint: 'It moves more than the stroke, and each axis also needs its own switch in the Axes view.', default: DEFAULTS.extraAxes },
 
     { type: 'heading', label: 'Lead mode', hint: 'It runs the session by itself: talks and changes the stroke when you are quiet.' },
     { key: 'lead', type: 'switch', label: 'Lead mode', default: DEFAULTS.lead },

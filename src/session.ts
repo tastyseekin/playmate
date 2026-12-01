@@ -1,3 +1,5 @@
+import type { AxisConfig, AxisKey, AxisLimits, AxisStates } from './axes'
+import type { AxisOutput } from './axisOutput'
 import type { TtsStream } from './fish'
 import type { Character } from './prompt'
 import type { LibraryVideo } from './types'
@@ -5,6 +7,8 @@ import type { Sentence } from './splitter'
 import type { Limits, Move, MotionState } from './tags'
 import type { MotionControl, PluginContext } from './types'
 import { Speaker } from './audio'
+import { applyAxisMoves, AXIS_DEFS, AXIS_KEYS, defaultAxisConfig, defaultAxisStates, effectiveSpm, sanitizeAxisConfig } from './axes'
+import { createAxisOutput } from './axisOutput'
 import { Awards } from './awards'
 import { Ears } from './ears'
 import { libraryOverview, parseQuery, resolveQuery } from './library'
@@ -70,6 +74,8 @@ export type VoiceState = 'off' | 'unknown' | 'checking' | 'ok' | 'down' | 'token
 interface StoredPrompts { main?: string | null, chars?: Character[] }
 
 const LOG_MAX = 200
+/** How long one axis runs when the user tries it from the Axes view. */
+const AXIS_TEST_MS = 4000
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 
 export class Playmate {
@@ -105,6 +111,11 @@ export class Playmate {
   private visionRefused = false
   main: string | null = null
   chars: Character[] = clone(DEFAULT_CHARACTERS)
+  /** What the user allows per extra axis, and what she last asked of each. */
+  axisConfig: AxisConfig = defaultAxisConfig()
+  axes: AxisStates = defaultAxisStates()
+  readonly axisOut: AxisOutput
+  private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
 
   readonly speaker = new Speaker()
   /** Her achievements in playhound's Stats. */
@@ -127,7 +138,8 @@ export class Playmate {
   private listeners = new Set<() => void>()
   private emitQueued = false
 
-  constructor(private ctx: PluginContext, opts: { tickMs?: number } = {}) {
+  constructor(private ctx: PluginContext, opts: { tickMs?: number, axisOut?: AxisOutput } = {}) {
+    this.axisOut = opts.axisOut ?? createAxisOutput(ctx)
     this.awards = new Awards(ctx)
     this.awards.define()
     this.tickTimer = setInterval(() => this.tick(), opts.tickMs ?? 1000)
@@ -440,6 +452,8 @@ export class Playmate {
     catch (e) {
       this.ctx.log('could not load prompts', e)
     }
+    // Startup calls only this one: the axis limits come along.
+    await this.loadAxes()
     this.emit()
   }
 
@@ -514,6 +528,107 @@ export class Playmate {
 
   get motionLost() {
     return this.running && !this.control?.active
+  }
+
+  // ─── Extra axes ───────────────────────────────────────────────────────────
+
+  async loadAxes() {
+    try {
+      this.axisConfig = sanitizeAxisConfig(await this.ctx.storage.get('axes'))
+    }
+    catch (e) {
+      this.ctx.log('could not load axes', e)
+    }
+    this.emit()
+  }
+
+  private async saveAxes() {
+    try {
+      await this.ctx.storage.set('axes', clone(this.axisConfig))
+    }
+    catch (e) {
+      this.ctx.log('could not save axes', e)
+    }
+    this.emit()
+  }
+
+  /** The master switch is on, the host can drive extra axes, and the user switched one on. */
+  axesActive(): boolean {
+    return this.settings().extraAxes && this.axisOut.available && AXIS_KEYS.some(k => this.axisConfig[k].on)
+  }
+
+  /** Change one axis's limits; what is out of range is held to range, and a running axis is held to the new limits. */
+  setAxisLimits(key: AxisKey, patch: Partial<AxisLimits>) {
+    const prev = this.axisConfig[key]
+    if (!prev)
+      return
+    const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+    const merged: AxisLimits = {
+      on: typeof patch.on === 'boolean' ? patch.on : prev.on,
+      maxSpm: isNum(patch.maxSpm) ? patch.maxSpm : prev.maxSpm,
+      minDepth: isNum(patch.minDepth) ? patch.minDepth : prev.minDepth,
+      maxDepth: isNum(patch.maxDepth) ? patch.maxDepth : prev.maxDepth,
+    }
+    // A depth pushed past the other one takes it along.
+    if (merged.minDepth > merged.maxDepth) {
+      if (isNum(patch.minDepth) && !isNum(patch.maxDepth))
+        merged.maxDepth = merged.minDepth
+      else if (isNum(patch.maxDepth) && !isNum(patch.minDepth))
+        merged.minDepth = merged.maxDepth
+    }
+    const next = sanitizeAxisConfig({ [key]: merged })[key]
+    this.axisConfig = { ...this.axisConfig, [key]: next }
+    // A test started under the old limits must not outlive them.
+    this.endAxisTest(key)
+    if (!next.on) {
+      this.axes = { ...this.axes, [key]: { ...this.axes[key], spm: 0, ratio: null } }
+      this.axisOut.still(key)
+    }
+    else {
+      const { states, changed } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], this.axisConfig)
+      this.axes = states
+      if (changed.includes(key) && this.axesActive()) {
+        const st = states[key]
+        const spm = effectiveSpm(st, this.motion.spm, next)
+        if (spm > 0 && !this.safeHold)
+          this.axisOut.set(key, { spm, depth: st.depth, pos: st.pos, shape: st.shape, phase: st.phase })
+      }
+    }
+    void this.saveAxes()
+  }
+
+  /** What the Axes view shows: copies, so the panel can't change the limits behind the session's back. */
+  axisInfo() {
+    return {
+      masterOn: this.settings().extraAxes,
+      available: this.axisOut.available,
+      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, limits: { ...this.axisConfig[d.key] } })),
+    }
+  }
+
+  /** Move only this axis for a few seconds, gently and well inside its own limits, so the user can see what it does. */
+  testAxis(key: AxisKey) {
+    const lim = this.axisConfig[key]
+    if (!lim?.on || !this.axesActive() || this.ctx.safety.panicked() || this.safeHold)
+      return
+    clearTimeout(this.axisTests.get(key))
+    this.axisOut.set(key, { spm: Math.min(10, lim.maxSpm), depth: (lim.minDepth + lim.maxDepth) / 2, pos: 50, shape: 'sine', phase: 0 })
+    this.axisTests.set(key, setTimeout(() => this.endAxisTest(key), AXIS_TEST_MS))
+    this.emit()
+  }
+
+  private endAxisTest(key: AxisKey) {
+    const t = this.axisTests.get(key)
+    if (!t)
+      return
+    clearTimeout(t)
+    this.axisTests.delete(key)
+    this.axisOut.still(key)
+    this.emit()
+  }
+
+  private endAxisTests() {
+    for (const k of [...this.axisTests.keys()]) this.endAxisTest(k)
   }
 
   // ─── Session ──────────────────────────────────────────────────────────────
@@ -604,6 +719,7 @@ export class Playmate {
 
   /** Panic: the host already released the generator. Stop talking, listening and thinking. */
   panic() {
+    this.endAxisTests()
     this.ears.cancel()
     if (this.running)
       this.stop('Panic: session stopped')
@@ -650,6 +766,7 @@ export class Playmate {
     if (isSafeWord(text, s.safeWord.trim() || 'red')) {
       // Stop first, then let the character check in.
       this.safeHold = true
+      this.endAxisTests()
       this.clearEdge()
       this.motion = { ...this.motion, spm: 0 }
       this.pushMotion()
@@ -1045,6 +1162,9 @@ export class Playmate {
   }
 
   dispose() {
+    this.endAxisTests()
+    this.axisOut.stopAll()
+    this.axisOut.release()
     this.ears.dispose()
     this.stop('playmate switched off')
     clearInterval(this.tickTimer)
