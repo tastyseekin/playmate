@@ -90,3 +90,94 @@ test('[more N] asks for a longer session, whatever the spelling', () => {
   const r = applyMoves({ spm: 60, depth: 60, pos: 50, shape: 'sine' }, [{ kind: 'more', minutes: 10 }, { kind: 'end' }], { maxSpm: 150, minDepth: 20, maxDepth: 100 })
   assert.equal(r.moreMin, 10)
 })
+
+test('parseTag: extra axes, tolerant like the stroke tags', () => {
+  assert.deepEqual(parseTag('twist 20'), [{ kind: 'axis', axis: 'twist', spm: 20 }])
+  assert.deepEqual(parseTag('Twist: 20'), [{ kind: 'axis', axis: 'twist', spm: 20 }])
+  assert.deepEqual(parseTag('twist20'), [{ kind: 'axis', axis: 'twist', spm: 20 }])
+  assert.deepEqual(parseTag('roll speed 12'), [{ kind: 'axis', axis: 'roll', spm: 12 }])
+  assert.deepEqual(parseTag('roll speed=x0.5'), [{ kind: 'axis', axis: 'roll', ratio: 0.5 }])
+  assert.deepEqual(parseTag('roll speed x2'), [{ kind: 'axis', axis: 'roll', ratio: 2 }])
+  assert.deepEqual(parseTag('roll speed 0.5x'), [{ kind: 'axis', axis: 'roll', ratio: 0.5 }])
+  assert.deepEqual(parseTag('pitch x0.5'), [{ kind: 'axis', axis: 'pitch', ratio: 0.5 }])
+  assert.deepEqual(parseTag('surge depth 40%'), [{ kind: 'axis', axis: 'surge', depth: 40 }])
+  assert.deepEqual(parseTag('sway pos high'), [{ kind: 'axis', axis: 'sway', pos: 75 }])
+  assert.deepEqual(parseTag('sway pos: 30'), [{ kind: 'axis', axis: 'sway', pos: 30 }])
+  assert.deepEqual(parseTag('twist shape ease'), [{ kind: 'axis', axis: 'twist', shape: 'ease' }])
+  assert.deepEqual(parseTag('twist phase 25%'), [{ kind: 'axis', axis: 'twist', phase: 25 }])
+  assert.deepEqual(
+    parseTag('TWIST speed 20, depth 30%, pos mid shape sharp phase=50'),
+    [{ kind: 'axis', axis: 'twist', spm: 20, depth: 30, pos: 50, shape: 'sharp', phase: 50 }],
+  )
+  assert.deepEqual(parseTag('twist 20 depth 30'), [{ kind: 'axis', axis: 'twist', spm: 20, depth: 30 }])
+})
+
+test('parseTag: an extra axis held still, and botched axis tags', () => {
+  for (const w of ['still', 'stop', 'off', 'Still'])
+    assert.deepEqual(parseTag(`roll ${w}`), [{ kind: 'axis', axis: 'roll', still: true }], w)
+  for (const t of ['twist', 'twist banana', 'twist speed', 'twist 20 30', 'twist depth +10', 'twist stop now'])
+    assert.equal(parseTag(t), null, t)
+})
+
+test('parseTag: patterns and [axes off]', () => {
+  assert.deepEqual(parseTag('pattern circle'), [{ kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(parseTag('Pattern: Rock'), [{ kind: 'pattern', name: 'rock' }])
+  assert.deepEqual(parseTag('pattern swirl'), [{ kind: 'pattern', name: 'swirl' }])
+  assert.deepEqual(parseTag('pattern off'), [{ kind: 'pattern', name: 'off' }])
+  for (const t of ['pattern figure8', 'pattern figure 8', 'pattern figure-8', 'pattern=figure_8'])
+    assert.deepEqual(parseTag(t), [{ kind: 'pattern', name: 'figure8' }], t)
+  assert.deepEqual(parseTag('axes off'), [{ kind: 'pattern', name: 'off' }])
+  assert.deepEqual(parseTag('axes still'), [{ kind: 'pattern', name: 'off' }])
+  assert.equal(parseTag('pattern zigzag'), null)
+  assert.equal(parseTag('axes'), null)
+  assert.equal(parseTag('axes on'), null)
+})
+
+test('parseTag: [pattern pulse] is still a stroke shape', () => {
+  assert.deepEqual(parseTag('pattern pulse'), [{ kind: 'shape', value: 'pulse' }])
+})
+
+test('extractTags: an axis tag and a stroke tag in one reply keep both', () => {
+  const ex = extractTags('[speed 40] Nice and slow [twist 20 depth 30] for you [pattern circle] now.')
+  assert.deepEqual(ex.moves, [
+    { kind: 'speed', value: 40 },
+    { kind: 'axis', axis: 'twist', spm: 20, depth: 30 },
+    { kind: 'pattern', name: 'circle' },
+  ])
+  assert.deepEqual(ex.chips.map(c => c.kind), ['move', 'move', 'move'])
+})
+
+test('extractTags: axis, pattern and axes tags never reach the voice or the log', () => {
+  const ex = extractTags('Hold on [roll still] and [axes off] then [twist x0.5] [pattern rock] [surge 3 depth 20] ok [sigh]')
+  assert.equal(ex.moves.length, 5)
+  assert.doesNotMatch(ex.speech, /roll|axes|twist|pattern|surge/)
+  assert.match(ex.speech, /\[sigh\]/)
+  assert.doesNotMatch(ex.text, /\[/)
+  assert.deepEqual(ex.chips.map(c => c.kind), ['move', 'move', 'move', 'move', 'move', 'sound'])
+})
+
+test('extractTags: an unknown pattern and botched axis tags are dropped, the text stays clean', () => {
+  const ex = extractTags('Closer [pattern zigzag] now [twist banana] [axes maybe] [sway] please.')
+  assert.deepEqual(ex.moves, [])
+  assert.doesNotMatch(ex.speech, /pattern|twist|axes|sway|\[/)
+  assert.deepEqual(ex.chips.map(c => c.kind), ['unknown', 'unknown', 'unknown', 'unknown'])
+})
+
+test('extractTags: Russian and English sound tags still pass through next to axis tags', () => {
+  const ex = extractTags('[рычит] Иди сюда [twist 20] [laughing] ближе [roll still] [шепчет]')
+  assert.deepEqual(ex.moves, [{ kind: 'axis', axis: 'twist', spm: 20 }, { kind: 'axis', axis: 'roll', still: true }])
+  assert.match(ex.speech, /\[рычит\].*\[laughing\].*\[шепчет\]/)
+  assert.doesNotMatch(ex.speech, /twist|roll/)
+})
+
+test('extractTags: a dangling axis tag at the end is dropped', () => {
+  const ex = extractTags('Slowly now [twist 2')
+  assert.equal(ex.speech.trim(), 'Slowly now')
+  assert.deepEqual(ex.moves, [])
+})
+
+test('applyMoves: axis and pattern moves change nothing', () => {
+  const r = applyMoves(base, [{ kind: 'axis', axis: 'twist', spm: 20 }, { kind: 'pattern', name: 'circle' }], lim)
+  assert.deepEqual(r.state, base)
+  assert.ok(!r.changed && !r.moved && !r.stop && !r.edge)
+})
