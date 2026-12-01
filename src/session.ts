@@ -291,6 +291,13 @@ export class Playmate {
     return p.playing && p.hasScript && !!p.title
   }
 
+  /** Her [play] is on its way and the host doesn't report it playing yet, so the axes must not start meanwhile. */
+  private playPending = false
+
+  private scriptBusy(): boolean {
+    return this.videoPlaying() || this.playPending
+  }
+
   /** The video she put on is the one playing. */
   private herVideoPlaying(): boolean {
     return !!this.videoId && this.videoPlaying() && this.ctx.player.state().title === this.videoId
@@ -344,33 +351,39 @@ export class Playmate {
   private async playVideo(raw: string) {
     if (!this.canPickVideos())
       return
-    if (!this.libraryList.length)
-      this.libraryList = await this.ctx.library.list()
-    const r = resolveQuery(this.libraryList, parseQuery(raw), this.played)
-    if (!('video' in r)) {
-      this.playNote = `your [play ${raw}] put nothing on: ${r.reason}`
-      this.sys(`Nothing to put on for "${raw}": ${r.reason}`, true)
-      return
+    this.playPending = true
+    try {
+      if (!this.libraryList.length)
+        this.libraryList = await this.ctx.library.list()
+      const r = resolveQuery(this.libraryList, parseQuery(raw), this.played)
+      if (!('video' in r)) {
+        this.playNote = `your [play ${raw}] put nothing on: ${r.reason}`
+        this.sys(`Nothing to put on for "${raw}": ${r.reason}`, true)
+        return
+      }
+      const v = r.video
+      // The script drives the device now; when it stops, nothing picks up by itself.
+      this.motion = { ...this.motion, spm: 0 }
+      this.clearEdge()
+      this.stopAxes()
+      this.control?.hold()
+      const ok = await this.ctx.playback.play(v.id)
+      if (!ok) {
+        this.playNote = `your [play ${raw}] failed to start "${v.title}"`
+        this.sys(`Couldn't play "${v.title}"`, true)
+        return
+      }
+      this.videoId = v.id
+      this.videoTitle = v.title
+      this.played.add(v.id)
+      this.lastVideoNudge = Date.now()
+      this.awards.unlock('her-pick')
+      this.playNote = `your [play ${raw}] put on "${v.title}"${v.intensity ? ` (${v.intensity.band})` : ''}${v.finishes ? `, one he came to ${v.finishes}× before` : ''}`
+      this.sys(`▶ ${v.title}`)
     }
-    const v = r.video
-    // The script drives the device now; when it stops, nothing picks up by itself.
-    this.motion = { ...this.motion, spm: 0 }
-    this.clearEdge()
-    this.stopAxes()
-    this.control?.hold()
-    const ok = await this.ctx.playback.play(v.id)
-    if (!ok) {
-      this.playNote = `your [play ${raw}] failed to start "${v.title}"`
-      this.sys(`Couldn't play "${v.title}"`, true)
-      return
+    finally {
+      this.playPending = false
     }
-    this.videoId = v.id
-    this.videoTitle = v.title
-    this.played.add(v.id)
-    this.lastVideoNudge = Date.now()
-    this.awards.unlock('her-pick')
-    this.playNote = `your [play ${raw}] put on "${v.title}"${v.intensity ? ` (${v.intensity.band})` : ''}${v.finishes ? `, one he came to ${v.finishes}× before` : ''}`
-    this.sys(`▶ ${v.title}`)
   }
 
   private onVideoEnded(id: string | null) {
@@ -582,6 +595,7 @@ export class Playmate {
         merged.minDepth = merged.maxDepth
     }
     const next = sanitizeAxisConfig({ [key]: merged })[key]
+    const ran = this.axisRuns(key)
     this.axisConfig = { ...this.axisConfig, [key]: next }
     // A test started under the old limits must not outlive them.
     this.endAxisTest(key)
@@ -590,14 +604,11 @@ export class Playmate {
       this.axisOut.still(key)
     }
     else {
-      const { states, changed } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], this.axisConfig)
+      const { states } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], this.axisConfig)
       this.axes = states
-      if (changed.includes(key) && this.axesActive()) {
-        const st = states[key]
-        const spm = effectiveSpm(st, this.motion.spm, next)
-        if (spm > 0 && !this.safeHold)
-          this.axisOut.set(key, { spm, depth: st.depth, pos: st.pos, shape: st.shape, phase: st.phase })
-      }
+      // Through the same guards as her tags; it stills the axis when the new limits leave it no speed.
+      if (ran)
+        this.pushAxis(key)
     }
     void this.saveAxes()
   }
@@ -614,7 +625,8 @@ export class Playmate {
   /** Move only this axis for a few seconds, gently and well inside its own limits, so the user can see what it does. */
   testAxis(key: AxisKey) {
     const lim = this.axisConfig[key]
-    if (!lim?.on || !this.axesActive() || this.ctx.safety.panicked() || this.safeHold)
+    // Not over her own moves either: the test would overwrite the axis and then still it.
+    if (!lim?.on || !this.axesActive() || this.ctx.safety.panicked() || this.safeHold || this.edgeUntil > Date.now() || this.scriptBusy() || this.axisRuns(key))
       return
     clearTimeout(this.axisTests.get(key))
     this.axisOut.set(key, { spm: Math.min(10, lim.maxSpm), depth: (lim.minDepth + lim.maxDepth) / 2, pos: 50, shape: 'sine', phase: 0 })
@@ -651,7 +663,7 @@ export class Playmate {
   /** The axes run only while she has the device: a script playing, lost control or the master switch off stops them. */
   private guardAxes() {
     const busy = this.axisTests.size > 0 || AXIS_KEYS.some(k => this.axisRuns(k))
-    if (busy && (this.videoPlaying() || !this.axesActive() || (this.running && !this.control?.active)))
+    if (busy && (this.scriptBusy() || !this.axesActive() || (this.running && !this.control?.active)))
       this.stopAxes()
   }
 
@@ -667,7 +679,7 @@ export class Playmate {
   /** The only way her axis moves reach the output: speed and depth are cut to the user's limits here, not trusted from the state. */
   private pushAxis(key: AxisKey) {
     // Nothing moves while the stroke isn't hers to move: edge hold, safe word, panic, a script or no control.
-    if (!this.axesActive() || !this.control?.active || this.safeHold || this.edgeUntil > Date.now() || this.videoPlaying() || this.ctx.safety.panicked())
+    if (!this.axesActive() || !this.control?.active || this.safeHold || this.edgeUntil > Date.now() || this.scriptBusy() || this.ctx.safety.panicked())
       return
     const lim = this.axisConfig[key]
     const st = this.axes[key]
@@ -1045,7 +1057,9 @@ export class Playmate {
       void this.playVideo(r.play)
     // While her video plays, its script has the device: movement tags wait.
     const scripted = r.play !== null || this.videoPlaying()
-    if (r.stop)
+    // A later speed tag clears r.stop, but [stop] still brings every axis to centre.
+    const stopped = moves.some(m => m.kind === 'stop')
+    if (stopped)
       this.stopAxes()
     // A movement tag ends an edge hold early: the axes come back with the stroke.
     let resume = false
@@ -1059,7 +1073,8 @@ export class Playmate {
     if (r.changed && !scripted)
       this.pushMotion(resume)
     // A stop in the same call wins over axis tags next to it.
-    if (!scripted && !r.stop && this.axesActive() && this.control?.active)
+    // A [play] still on its way holds the axes too, though videoPlaying() isn't true yet.
+    if (!scripted && !this.scriptBusy() && !stopped && this.axesActive() && this.control?.active)
       this.moveAxes(moves)
     this.emit()
     if (playing)

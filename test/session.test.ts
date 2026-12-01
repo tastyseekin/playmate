@@ -198,7 +198,8 @@ test('setAxisLimits clamps, keeps min below max, and persists', () => {
 })
 
 test('lowering a limit holds the axis state to it, and the output follows', () => {
-  const { pm, out } = axisSession()
+  const { ctx, pm, out } = axisSession()
+  pm.control = ctx.motion.take()
   pm.setAxisLimits('surge', { on: true, maxSpm: 60, minDepth: 0, maxDepth: 80 })
   pm.axes.surge = { spm: 50, ratio: null, depth: 70, pos: 50, shape: 'sine', phase: 0 }
   pm.setAxisLimits('surge', { maxSpm: 20, maxDepth: 40 })
@@ -702,4 +703,111 @@ test('the status line names the axes only while axes are active', () => {
   assert.equal('axes' in off.pm.status(), false)
   on.pm.dispose()
   off.pm.dispose()
+})
+
+test('lowering the speed limit of a running axis to 0 stills it', () => {
+  const { pm, out } = drivenSession(['twist'])
+  pm.apply([axis('twist', { spm: 10 })])
+  pm.setAxisLimits('twist', { maxSpm: 0 })
+  assert.deepEqual(out.calls.at(-1), { op: 'still', axis: 'twist' })
+  assert.equal(out.running.has('twist'), false)
+  pm.dispose()
+})
+
+test('lowering the cap of a ratio axis sends it the new capped speed', () => {
+  const { pm, out } = drivenSession(['roll'])
+  pm.apply([{ kind: 'speed', value: 40 }, axis('roll', { ratio: 1 })])
+  assert.equal(sets(out).at(-1)!.target!.spm, 30)
+  pm.setAxisLimits('roll', { maxSpm: 10 })
+  assert.deepEqual([sets(out).at(-1)!.axis, sets(out).at(-1)!.target!.spm], ['roll', 10])
+  pm.dispose()
+})
+
+test('a limit changed during an [edge] hold sends nothing, and the axis resumes within the new limit', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { pm, out } = drivenSession(['twist'])
+    pm.apply([axis('twist', { spm: 20 })])
+    pm.apply([{ kind: 'edge' }])
+    out.calls.length = 0
+    pm.setAxisLimits('twist', { maxSpm: 5 })
+    assert.deepEqual(out.calls, [])
+    assert.equal(pm.axes.twist.spm, 5)
+    mock.timers.tick(pm.settings().edgeSeconds * 1000)
+    assert.equal(sets(out).at(-1)!.target!.spm, 5)
+    pm.dispose()
+  }
+  finally {
+    mock.timers.reset()
+  }
+})
+
+test('a limit changed after the safe word or while a scripted video plays sends nothing', () => {
+  const held = drivenSession(['twist'])
+  held.pm.apply([axis('twist', { spm: 20 })])
+  held.pm.safeHold = true
+  held.out.calls.length = 0
+  held.pm.setAxisLimits('twist', { maxSpm: 5 })
+  assert.deepEqual(held.out.calls, [])
+  held.pm.dispose()
+
+  const video = drivenSession(['twist'])
+  video.pm.apply([axis('twist', { spm: 20 })])
+  Object.assign(video.player, { playing: true, hasScript: true, title: 'his.mp4' })
+  video.out.calls.length = 0
+  video.pm.setAxisLimits('twist', { maxSpm: 5 })
+  assert.deepEqual(video.out.calls, [])
+  video.pm.dispose()
+})
+
+test('testAxis does nothing during an [edge] hold, over a scripted video, or over an axis running from her tags', () => {
+  const edging = drivenSession(['twist'])
+  edging.pm.apply([{ kind: 'edge' }])
+  edging.out.calls.length = 0
+  edging.pm.testAxis('twist')
+  assert.deepEqual(edging.out.calls, [])
+  edging.pm.dispose()
+
+  const video = drivenSession(['twist'])
+  Object.assign(video.player, { playing: true, hasScript: true, title: 'his.mp4' })
+  video.pm.testAxis('twist')
+  assert.deepEqual(video.out.calls, [])
+  video.pm.dispose()
+
+  const running = drivenSession(['twist'])
+  running.pm.apply([axis('twist', { spm: 20 })])
+  running.out.calls.length = 0
+  running.pm.testAxis('twist')
+  assert.deepEqual(running.out.calls, [])
+  assert.equal(running.pm.axes.twist.spm, 20)
+  running.pm.dispose()
+})
+
+test('while her [play] is still starting, axis tags and tests move nothing; after it fails they work again', async () => {
+  const { ctx, pm, out } = drivenSession(['twist'])
+  ;(pm as any).libraryList = [{ id: 'a.mp4', title: 'a', path: 'a.mp4', playlists: [], hasScript: true, plays: 0, finishes: 0, starred: false, durationS: 600, intensity: null }]
+  let finish = (_ok: boolean) => {}
+  ctx.playback.play = () => new Promise<boolean>((resolve) => {
+    finish = resolve
+  })
+  pm.apply([{ kind: 'play', query: 'a' }])
+  out.calls.length = 0
+  pm.apply([axis('twist', { spm: 20 })])
+  pm.testAxis('twist')
+  assert.deepEqual(out.calls, [])
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  finish(false)
+  await new Promise(resolve => setImmediate(resolve))
+  pm.apply([axis('twist', { spm: 20 })])
+  assert.equal(sets(out).at(-1)!.target!.spm, 20)
+  pm.dispose()
+})
+
+test('[stop] followed by a speed tag in one call still stops the axes, and axis tags in that call are dropped', () => {
+  const { pm, out } = drivenSession()
+  pm.apply([axis('twist', { spm: 10 })])
+  pm.apply([{ kind: 'stop' }, { kind: 'speed', value: 60 }, axis('roll', { spm: 10 })])
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
 })
