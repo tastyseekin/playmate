@@ -1,10 +1,12 @@
 import type { AxisKey, AxisLimits } from './axes'
 import type { PreviewPose } from './axesPreview'
+import type { Emu, EmuModel } from './emulator'
 import type { FishVoice } from './fish'
 import type { LogEntry, Playmate } from './session'
 import type { PluginContext } from './types'
 import { AXIS_DEFS } from './axes'
 import { PREVIEW_CENTRE, previewPose, previewSummary } from './axesPreview'
+import { openEmulator, previewTcode } from './emulator'
 import { parseVoiceId, searchVoices, voiceInfo } from './fish'
 import { DEFAULT_MAIN, languageName } from './prompt'
 import { scope } from './scope'
@@ -1056,12 +1058,25 @@ function previewFigure(label: string, rotary: boolean) {
   }
 }
 
-/** A picture of the user's own limits, one per open card. It reads only the cards' sliders: nothing live and nothing written. */
-function previewSection(cards: AxisCardHandle[]) {
+// The 3D model is written about 20 times a second; the interval tells it how long to glide between two writes.
+const EMU_WRITE_MS = 50
+const EMU_AXES: Record<EmuModel, AxisKey[]> = { OSR2: ['twist', 'roll', 'pitch'], SR6: ['twist', 'roll', 'pitch', 'surge', 'sway'] }
+
+/** A picture of the user's own limits, one per open card. It reads only the cards' sliders: nothing live and nothing written to the device. */
+function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
   const figs = cards.map(c => previewFigure(c.label, AXIS_DEFS.find(d => d.key === c.key)?.rotary ?? false))
   const hint = h('div', { class: 'pm-note', text: 'Open an axis to see its preview.' })
   const grid = h('div', { class: 'pm-pv-grid' })
   const btn = h('button', { class: 'pm-btn pm-sm', type: 'button' })
+  const modelSel = h('select', { 'class': 'pm-sel', 'aria-label': 'Preview model' },
+    h('option', { value: 'OSR2', text: 'OSR2' }),
+    h('option', { value: 'SR6', text: 'SR6' }),
+  )
+  modelSel.value = 'SR6'
+  const emuBox = h('div', { class: 'pm-pv-box' })
+  const emuMsg = h('div', { class: 'pm-note pm-pv-msg', text: 'Loading the 3D preview...' })
+  const emuWrap = h('div', { class: 'pm-pv-emu' }, emuBox, emuMsg)
+  const emuFail = h('div', { class: 'pm-note', text: 'The 3D preview could not load; this is a drawing of the same limits.' })
   let paused = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
   let dead = false
   let clock = 0
@@ -1069,6 +1084,67 @@ function previewSection(cards: AxisCardHandle[]) {
   let raf = 0
   let active: AxisKey | null = null
   let shown = ''
+  let model: EmuModel = 'SR6'
+  let emu: Emu | null = null
+  let loading = false
+  let failed = false
+  let wrote = -Infinity
+  // Bumped whenever the emulator is dropped, so an open still in flight knows it arrived too late.
+  let gen = 0
+
+  // The one axis that moves in the 3D view: the one last touched or focused, else the first open one.
+  const moving = () => cards.find(c => c.key === active && c.isOpen()) ?? cards.find(c => c.isOpen())
+  const send = () => {
+    if (!emu)
+      return
+    const mover = moving()
+    // Every axis of the model gets a frame, so one that moved before returns to the centre.
+    const frames = EMU_AXES[model].map(axis => ({ axis, pos: mover && mover.key === axis ? previewPose(mover.limits(), clock).pos : PREVIEW_CENTRE }))
+    try {
+      emu.write(previewTcode(frames, EMU_WRITE_MS))
+    }
+    catch {}
+  }
+  const showEmu = () => {
+    const open = cards.some(c => c.isOpen())
+    emuWrap.hidden = !open || failed
+    modelSel.hidden = emuWrap.hidden
+    emuMsg.hidden = !loading
+    emuFail.hidden = !open || !failed
+  }
+  const dropEmu = () => {
+    gen++
+    loading = false
+    const old = emu
+    emu = null
+    try {
+      old?.destroy()
+    }
+    catch {}
+    emuBox.replaceChildren()
+  }
+  const openEmu = () => {
+    if (dead || emu || loading || failed)
+      return
+    const mine = ++gen
+    loading = true
+    const arrived = (e: Emu | null) => {
+      if (mine !== gen) {
+        try {
+          e?.destroy()
+        }
+        catch {}
+        return
+      }
+      loading = false
+      failed = !e
+      emu = e
+      // Paused (or reduced motion) still shows a pose: the centre, since the clock has not run.
+      send()
+      showEmu()
+    }
+    openEmulator(ctx, emuBox, model).then(arrived, () => arrived(null))
+  }
 
   const draw = () => {
     // Dimming only means something while the highlighted card is itself open.
@@ -1087,12 +1163,18 @@ function previewSection(cards: AxisCardHandle[]) {
       clock += Math.min(0.1, (ts - last) / 1000)
     last = ts
     draw()
+    // Slack of a few ms so a 60 Hz screen writes every third frame, not every fourth.
+    if (ts - wrote >= EMU_WRITE_MS - 8) {
+      wrote = ts
+      send()
+    }
     raf = requestAnimationFrame(frame)
   }
   const sync = () => {
     const want = !dead && !paused && !document.hidden && cards.some(c => c.isOpen())
     if (want && !raf) {
       last = -1
+      wrote = -Infinity
       raf = requestAnimationFrame(frame)
     }
     else if (!want && raf) {
@@ -1113,9 +1195,25 @@ function previewSection(cards: AxisCardHandle[]) {
       hint.hidden = open.length > 0
       btn.hidden = !open.length
     }
+    // The 3D view only lives while a card is open: its WebGL context is freed otherwise, and a failed load is tried again next time.
+    if (open.length) {
+      openEmu()
+    }
+    else {
+      failed = false
+      if (emu || loading)
+        dropEmu()
+    }
+    showEmu()
     draw()
     sync()
   }
+  modelSel.addEventListener('change', () => {
+    model = modelSel.value === 'OSR2' ? 'OSR2' : 'SR6'
+    failed = false
+    dropEmu()
+    refresh()
+  })
   btn.addEventListener('click', () => {
     paused = !paused
     label()
@@ -1134,11 +1232,12 @@ function previewSection(cards: AxisCardHandle[]) {
   label()
 
   return {
-    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, grid),
+    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), modelSel, btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, emuWrap, emuFail, grid),
     refresh,
     stop() {
       dead = true
       document.removeEventListener('visibilitychange', sync)
+      dropEmu()
       sync()
     },
   }
@@ -1146,7 +1245,7 @@ function previewSection(cards: AxisCardHandle[]) {
 
 function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: () => void): () => void {
   const cards = pm.axisInfo().axes.map(a => axisCard(a.key, a.label, pm))
-  const preview = previewSection(cards)
+  const preview = previewSection(ctx, cards)
   const notes = h('div', { class: 'pm-ax-notes', role: 'status' })
   let shown = ''
 

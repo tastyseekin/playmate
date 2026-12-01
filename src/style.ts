@@ -159,6 +159,10 @@ export const CSS = `
 .pm-ax-row b { color: var(--text); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .pm-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 .pm-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pm-pv-emu { position: relative; height: 240px; overflow: hidden; border-radius: var(--radius-sm, 6px); background: var(--bg-900); border: 1px solid var(--border); }
+.pm-pv-emu[hidden], .pm-pv-msg[hidden], .pm-sel[hidden] { display: none; }
+.pm-pv-box { position: absolute; inset: 0; }
+.pm-pv-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .pm-pv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 .pm-pv-grid:empty { display: none; }
 .pm-pv-item { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: var(--radius-sm, 6px); background: var(--bg-900); border: 1px solid var(--border); }
