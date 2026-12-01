@@ -102,6 +102,8 @@ export class Playmate {
   private overview = ''
   /** What became of her last [play …], told to her once in the next turn. */
   private playNote = ''
+  /** The extra axes she was last told are in play (or saw in the prompt), to say what changed since. */
+  private axesTold: AxisKey[] = []
   /** The video she put on, while it plays. */
   videoId: string | null = null
   videoTitle = ''
@@ -236,7 +238,7 @@ export class Playmate {
       sessionMin: this.sessionMin(),
       lead: s.lead,
       video: this.videoPlaying() ? { title: this.currentVideoTitle(), script: this.ctx.player.script?.() ?? null } : null,
-      note: this.takePlayNote(),
+      note: [this.takePlayNote(), this.takeAxesNote()].filter(Boolean).join('; '),
       ...(this.axesActive() ? { axes: axesBits(this.axes, this.axisConfig, this.motion.spm) } : {}),
     }
   }
@@ -288,6 +290,26 @@ export class Playmate {
     const n = this.playNote
     this.playNote = ''
     return n
+  }
+
+  /** What he switched on or off since she last knew, once. The prompt lists the axes; she would not notice a change in it. */
+  private takeAxesNote() {
+    const now = this.countedAxes()
+    const added = now.filter(k => !this.axesTold.includes(k))
+    const gone = this.axesTold.filter(k => !now.includes(k))
+    this.axesTold = now
+    const list = (ks: AxisKey[]) => ks.length > 1 ? `${ks.slice(0, -1).join(', ')} and ${ks.at(-1)}` : ks[0]
+    const them = (ks: AxisKey[]) => ks.length > 1 ? 'them' : 'it'
+    // An axis that is still on but no longer counts went with the master switch, so it is not named.
+    const off = gone.filter(k => !this.axisConfig[k].on)
+    const bits: string[] = []
+    if (added.length)
+      bits.push(`the user just switched on ${list(added)}; use ${them(added)}`)
+    if (off.length)
+      bits.push(`the user switched off ${list(off)}; do not use ${them(off)}`)
+    if (gone.length > off.length)
+      bits.push('extra axes were switched off')
+    return bits.join('; ')
   }
 
   /**
@@ -583,6 +605,11 @@ export class Playmate {
     return this.settings().extraAxes && this.axisOut.available && AXIS_KEYS.some(k => this.axisConfig[k].on)
   }
 
+  /** The axes she is told about and may move: none unless the whole feature is usable. */
+  private countedAxes(): AxisKey[] {
+    return this.axesActive() ? AXIS_KEYS.filter(k => this.axisConfig[k].on) : []
+  }
+
   /** Change one axis's limits; what is out of range is held to range, and a running axis is held to the new limits. */
   setAxisLimits(key: AxisKey, patch: Partial<AxisLimits>) {
     const prev = this.axisConfig[key]
@@ -731,6 +758,7 @@ export class Playmate {
     this.played.clear()
     this.overview = ''
     this.playNote = ''
+    this.axesTold = this.countedAxes()
     this.videoId = null
     this.brainState = 'idle'
     this.brainError = ''

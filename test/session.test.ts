@@ -1020,3 +1020,97 @@ test('switching the master switch off stops the axes at once, without waiting fo
   pm.dispose()
   assert.equal(settingsHandlers.size, 0)
 })
+
+/** The note the next context line would carry; reading it consumes it. */
+const axesNote = (pm: Playmate) => pm.status().note
+
+test('switching an axis on while running gives one note in the next status, none after', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('roll', { on: true })
+  assert.equal(axesNote(pm), 'the user just switched on twist and roll; use them')
+  assert.equal(axesNote(pm), '')
+  pm.setAxisLimits('sway', { on: true })
+  assert.equal(axesNote(pm), 'the user just switched on sway; use it')
+  pm.dispose()
+})
+
+test('switching an axis off gives the off note, naming only that axis', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('roll', { on: true })
+  axesNote(pm)
+  pm.setAxisLimits('roll', { on: false })
+  assert.equal(axesNote(pm), 'the user switched off roll; do not use it')
+  pm.setAxisLimits('twist', { on: false })
+  assert.equal(axesNote(pm), 'the user switched off twist; do not use it')
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('an axis switched on and off again before the next status leaves no note', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('twist', { on: false })
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('moving a limit slider gives no note', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  axesNote(pm)
+  pm.setAxisLimits('twist', { maxSpm: 20, minDepth: 10, maxDepth: 50 })
+  pm.setAxisLimits('roll', { maxSpm: 20 })
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('the master switch turning on or off gives a note, naming no axis when it goes off', () => {
+  const settings: Record<string, unknown> = { extraAxes: false }
+  const { pm, settingsHandlers } = axisSession(settings)
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('roll', { on: true })
+  assert.equal(axesNote(pm), '')
+  settings.extraAxes = true
+  for (const fn of settingsHandlers) fn()
+  assert.equal(axesNote(pm), 'the user just switched on twist and roll; use them')
+  settings.extraAxes = false
+  for (const fn of settingsHandlers) fn()
+  assert.equal(axesNote(pm), 'extra axes were switched off')
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('no note while the output is unavailable', () => {
+  const { pm } = axisSession({ extraAxes: true }, new RecordingAxisOutput({ available: false }))
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  assert.equal(axesNote(pm), '')
+  pm.setAxisLimits('twist', { on: false })
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('a session starting carries no note for axes that were already on', () => {
+  const { pm } = axisSession()
+  pm.setAxisLimits('twist', { on: true })
+  pm.start()
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})
+
+test('the axes note is merged with a play note', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  ;(pm as any).playNote = 'your [play new] put on "clip"'
+  pm.setAxisLimits('pitch', { on: true })
+  assert.equal(axesNote(pm), 'your [play new] put on "clip"; the user just switched on pitch; use it')
+  assert.equal(axesNote(pm), '')
+  pm.dispose()
+})

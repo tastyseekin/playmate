@@ -171,7 +171,9 @@ export function axesSection(cfg: AxisConfig): string {
 ${limits}
   The app cuts everything down to these anyway.
 - Axis tags are ignored while a scripted video plays, like movement tags.
-- [stop], [axes off] and the safe word bring every axis back to centre.`
+- [stop], [axes off] and the safe word bring every axis back to centre.
+
+The user switched these axes on himself, so use them on your own initiative, without being asked and without announcing it. Weave them into the stroke as the moment calls for it: a slow turn on one axis with a deep stroke, two axes together for variety, [pattern ...] for a change of feel. Start gentle and stay well inside the limits, bring them up as the session builds and back down as it eases, keep a steady rhythm, and do not move every axis all the time. Never use an axis that is not listed above.`
 }
 
 /** How she picks videos, and what she knows about the library, when she may. */

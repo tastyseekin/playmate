@@ -109,3 +109,28 @@ test('statusBits: unchanged without axes, carries them when present', () => {
   assert.equal(statusBits({ ...s, axes: '' }), base)
   assert.equal(statusBits({ ...s, axes: 'twist 12/min 40%' }), `${base}; twist 12/min 40%`)
 })
+
+test('axesSection: tells her to use the axes on her own, in the same words for any axes', () => {
+  const s = axesSection(twistRoll())
+  assert.match(s, /use them on your own initiative, without being asked and without announcing it/)
+  assert.match(s, /Never use an axis that is not listed above\.$/)
+  const only = defaultAxisConfig()
+  only.pitch = { ...only.pitch, on: true }
+  assert.match(axesSection(only), /on your own initiative/)
+  assert.equal(axesSection(defaultAxisConfig()), '')
+})
+
+test('axesSection: the initiative paragraph names no axis that is off and no channel', () => {
+  for (const [on, off] of [[['twist', 'roll'], ['pitch', 'surge', 'sway']], [['sway'], ['twist', 'roll', 'pitch', 'surge']]] as const) {
+    const cfg = defaultAxisConfig()
+    for (const k of on)
+      cfg[k].on = true
+    const para = axesSection(cfg).split('\n\n').at(-1)!
+    assert.match(para, /own initiative/)
+    for (const k of off)
+      assert.ok(!para.includes(k), k)
+    for (const k of AXIS_KEYS)
+      assert.ok(!para.includes(k), `${k} is named in the paragraph`)
+    assert.ok(!/\b[LRV]\d\b/.test(para))
+  }
+})
