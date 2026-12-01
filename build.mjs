@@ -1,5 +1,5 @@
 // Builds dist/index.js (one self-contained ES module) and the plugin zip
-// (manifest.json + index.js at the root, deflated).
+// (manifest.json + index.js + the osr-emu emulator and its licence at the root, deflated).
 //   node build.mjs [--minify] [--public]
 // Without --public, keys in a local .env (VENICE_API_KEY, ABLITERATION_API_KEY,
 // FISH_API_KEY) are baked in as built-in keys, for your own copy: that zip
@@ -111,10 +111,19 @@ function zip(files) {
   return Buffer.concat([...locals, cd, end])
 }
 
+// The emulator (8 MB, bundles three.js) ships as its own file and is loaded on
+// demand, so it never weighs on the plugin's startup.
+const emuDir = join(here, 'node_modules/osr-emu')
+const emu = readFileSync(join(emuDir, 'dist/osr-emu.dist.module.min.js'))
+const emuLicense = readFileSync(join(emuDir, 'LICENSE'))
 mkdirSync(join(here, 'dist'), { recursive: true })
+writeFileSync(join(here, 'dist/osr-emu.mjs'), emu)
+writeFileSync(join(here, 'dist/osr-emu.LICENSE.txt'), emuLicense)
 const out = zip([
   ['manifest.json', readFileSync(join(here, 'manifest.json'))],
   ['index.js', readFileSync(join(here, 'dist/index.js'))],
+  ['osr-emu.mjs', emu],
+  ['osr-emu.LICENSE.txt', emuLicense],
 ])
 if (PUBLIC) {
   mkdirSync(join(here, 'release'), { recursive: true })
