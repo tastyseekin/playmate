@@ -14,6 +14,8 @@
  * and several pairs in one tag ([speed 60 depth 70]) all work.
  */
 
+import type { AxisMove } from './axes'
+
 export type Shape = 'sine' | 'ease' | 'pulse' | 'saw' | 'sharp'
 
 export type Move
@@ -26,6 +28,7 @@ export type Move
     | { kind: 'end' }
     | { kind: 'more', minutes: number }
     | { kind: 'play', query: string }
+    | AxisMove
 
 export const EMOTIONS = ['neutral', 'angry', 'sad', 'excited'] as const
 export const EMOTION_ALIASES: Record<string, string> = { happy: 'excited', joy: 'excited', mad: 'angry', annoyed: 'angry', calm: 'neutral' }
