@@ -145,4 +145,10 @@ export const CSS = `
 .pm-results:empty { display: none; }
 .pm-result { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: var(--radius-sm, 6px); background: var(--bg-800); }
 .pm-result-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-ax-notes { display: flex; flex-direction: column; gap: 4px; }
+.pm-ax-notes:empty { display: none; }
+.pm-ax-row { grid-template-columns: 100px 1fr 52px; }
+.pm-ax-row b { color: var(--text); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.pm-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
+.pm-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 `
