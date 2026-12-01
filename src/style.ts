@@ -149,6 +149,7 @@ export const CSS = `
 .pm-ax-notes { display: flex; flex-direction: column; gap: 4px; }
 .pm-ax-notes:empty { display: none; }
 .pm-ax-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: 11.5px; }
+.pm-ax-sum[data-tone=warn] { color: var(--warn); white-space: normal; }
 .pm-ax-body { display: flex; flex-direction: column; gap: 6px; }
 .pm-ax-body[hidden] { display: none; }
 .pm-ax-tog { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--text-muted); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; transition: transform var(--dur-fast, 120ms); }

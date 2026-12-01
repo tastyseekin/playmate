@@ -971,13 +971,19 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
     available: () => avail,
     // The sliders' own values, so the preview follows the hand before the debounced save lands.
     limits: (): Pick<AxisLimits, 'maxSpm' | 'minDepth' | 'maxDepth'> => ({ maxSpm: Number(speed.input.value), minDepth: Number(lo.input.value), maxDepth: Number(hi.input.value) }),
-    sync(lim: AxisLimits, canTest: boolean, available: boolean, model: DeviceModel) {
+    sync(lim: AxisLimits, canTest: boolean, available: boolean, model: DeviceModel, undriven: boolean) {
       avail = available
       // The stored limits stay as they are; only what is shown and reachable follows the device.
       onBox.checked = lim.on && available
       onBox.disabled = !available
       tog.disabled = !available
-      summary.textContent = !available ? `Not on ${model}` : lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
+      // Said in the summary line so it shows while the card is folded. The switch stays usable: the user may be about to enable the axis in playhound.
+      const mute = undriven && available && lim.on
+      if (mute)
+        summary.dataset.tone = 'warn'
+      else
+        delete summary.dataset.tone
+      summary.textContent = !available ? `Not on ${model}` : mute ? "Switched off in playhound's device settings: nothing will move." : lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
       // Each On/Off switch resets the fold to match; opening an Off axis by hand lasts until the next one.
       if (!available) {
         open = false
@@ -1183,7 +1189,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
 
   const render = () => {
     const info = pm.axisInfo()
-    const msgs = [!info.masterOn && 'Extra axes are off. Switch them on in Settings.', !info.available && 'This needs a newer playhound.'].filter(Boolean) as string[]
+    const msgs = [!info.masterOn && 'Extra axes are off. Switch them on in Settings.', !info.available && "No axis output right now. Connect your device and switch its axes on in playhound's device settings (this also needs a playhound version with axis support)."].filter(Boolean) as string[]
     // Rewritten only when the words change, so a screen reader does not repeat itself.
     if (msgs.join('|') !== shown) {
       shown = msgs.join('|')
@@ -1192,7 +1198,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
     // Set in place, and only when it differs, so a choice being made is not interrupted.
     if (modelSel.value !== info.model)
       modelSel.value = info.model
-    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest, a.available, info.model))
+    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest, a.available, info.model, info.available && a.drivable === false))
     preview.refresh(info.model)
   }
   render()
