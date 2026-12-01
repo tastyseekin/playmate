@@ -159,4 +159,16 @@ export const CSS = `
 .pm-ax-row b { color: var(--text); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .pm-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 .pm-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pm-pv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.pm-pv-grid:empty { display: none; }
+.pm-pv-item { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: var(--radius-sm, 6px); background: var(--bg-900); border: 1px solid var(--border); }
+.pm-pv-item[data-dim] { opacity: .55; }
+.pm-pv-svg { display: block; width: 100%; max-width: 180px; height: auto; margin: 0 auto; }
+.pm-pv-svg path, .pm-pv-svg line { fill: none; }
+.pm-pv-track { stroke: var(--bg-700); stroke-width: 8; }
+.pm-pv-outer { stroke: var(--accent); stroke-opacity: .45; stroke-width: 8; }
+.pm-pv-inner { stroke: color-mix(in srgb, var(--accent) 55%, #000); stroke-width: 4; }
+.pm-pv-tick { stroke: var(--text-faint); stroke-opacity: .6; stroke-width: 1; }
+.pm-pv-needle { stroke: var(--text); stroke-width: 2; stroke-linecap: round; }
+.pm-pv-hub { fill: var(--text); }
 `

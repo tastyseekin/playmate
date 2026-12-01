@@ -1,7 +1,10 @@
 import type { AxisKey, AxisLimits } from './axes'
+import type { PreviewPose } from './axesPreview'
 import type { FishVoice } from './fish'
 import type { LogEntry, Playmate } from './session'
 import type { PluginContext } from './types'
+import { AXIS_DEFS } from './axes'
+import { PREVIEW_CENTRE, previewPose, previewSummary } from './axesPreview'
 import { parseVoiceId, searchVoices, voiceInfo } from './fish'
 import { DEFAULT_MAIN, languageName } from './prompt'
 import { scope } from './scope'
@@ -959,7 +962,12 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
   )
   return {
     el,
+    key,
+    label,
     flush: save.flush,
+    isOpen: () => open,
+    // The sliders' own values, so the preview follows the hand before the debounced save lands.
+    limits: (): Pick<AxisLimits, 'maxSpm' | 'minDepth' | 'maxDepth'> => ({ maxSpm: Number(speed.input.value), minDepth: Number(lo.input.value), maxDepth: Number(hi.input.value) }),
     sync(lim: AxisLimits, canTest: boolean) {
       onBox.checked = lim.on
       summary.textContent = lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
@@ -980,8 +988,165 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
   }
 }
 
+type AxisCardHandle = ReturnType<typeof axisCard>
+type PreviewLimits = ReturnType<AxisCardHandle['limits']>
+
+// Schematic sizes: the dial is a fixed 120 degree arc, the track a fixed width, whatever the real device does.
+const DIAL = { x: 60, y: 58, r: 46, sweep: 120 }
+const TRACK = { x: 10, y: 14 }
+
+/** The picture of one axis: a dial for a rotary one, a track for a linear one. Built once, then only its attributes change. */
+function previewFigure(label: string, rotary: boolean) {
+  const f = (v: number) => +v.toFixed(2)
+  const dialPt = (p: number, r: number) => {
+    const a = (p / 100 - 0.5) * DIAL.sweep * Math.PI / 180
+    return [f(DIAL.x + r * Math.sin(a)), f(DIAL.y - r * Math.cos(a))]
+  }
+  const band = (lo: number, hi: number) => {
+    if (!rotary)
+      return `M${TRACK.x + lo} ${TRACK.y}H${TRACK.x + hi}`
+    const [x0, y0] = dialPt(lo, DIAL.r)
+    const [x1, y1] = dialPt(hi, DIAL.r)
+    return `M${x0} ${y0}A${DIAL.r} ${DIAL.r} 0 0 1 ${x1} ${y1}`
+  }
+  const track = svgEl('path', { class: 'pm-pv-track', d: band(0, 100) })
+  const outer = svgEl('path', { class: 'pm-pv-outer' })
+  const inner = svgEl('path', { class: 'pm-pv-inner' })
+  const [tx0, ty0] = rotary ? dialPt(PREVIEW_CENTRE, DIAL.r - 8) : [TRACK.x + PREVIEW_CENTRE, TRACK.y - 11]
+  const [tx1, ty1] = rotary ? dialPt(PREVIEW_CENTRE, DIAL.r + 8) : [TRACK.x + PREVIEW_CENTRE, TRACK.y + 11]
+  const tick = svgEl('line', { class: 'pm-pv-tick', x1: tx0, y1: ty0, x2: tx1, y2: ty1 })
+  const needle = svgEl('line', { class: 'pm-pv-needle', x1: DIAL.x, y1: DIAL.y, x2: DIAL.x, y2: DIAL.y })
+  const root = document.createElementNS(SVG, 'svg')
+  root.setAttribute('class', 'pm-pv-svg')
+  root.setAttribute('viewBox', rotary ? '0 0 120 64' : '0 0 120 28')
+  root.setAttribute('role', 'img')
+  root.append(track, outer, inner, tick, needle)
+  if (rotary)
+    root.append(svgEl('circle', { class: 'pm-pv-hub', cx: DIAL.x, cy: DIAL.y, r: 3 }))
+  const cap = h('div', { class: 'pm-note' })
+  const el = h('div', { class: 'pm-pv-item' }, root, cap)
+  let lastSig = ''
+  return {
+    el,
+    set(lim: PreviewLimits, pose: PreviewPose, dim: boolean) {
+      // Bands and words only change with the limits; the needle moves every frame.
+      const sig = `${lim.maxSpm}|${lim.minDepth}|${lim.maxDepth}`
+      if (sig !== lastSig) {
+        lastSig = sig
+        outer.setAttribute('d', band(pose.outerLo, pose.outerHi))
+        inner.setAttribute('d', band(pose.innerLo, pose.innerHi))
+        const text = previewSummary(label, lim)
+        cap.textContent = text
+        root.setAttribute('aria-label', text)
+      }
+      if (rotary) {
+        const [x, y] = dialPt(pose.pos, DIAL.r + 4)
+        needle.setAttribute('x2', String(x))
+        needle.setAttribute('y2', String(y))
+      }
+      else {
+        const x = TRACK.x + pose.pos
+        needle.setAttribute('x1', String(x))
+        needle.setAttribute('x2', String(x))
+        needle.setAttribute('y1', String(TRACK.y - 11))
+        needle.setAttribute('y2', String(TRACK.y + 11))
+      }
+      el.toggleAttribute('data-dim', dim)
+    },
+  }
+}
+
+/** A picture of the user's own limits, one per open card. It reads only the cards' sliders: nothing live and nothing written. */
+function previewSection(cards: AxisCardHandle[]) {
+  const figs = cards.map(c => previewFigure(c.label, AXIS_DEFS.find(d => d.key === c.key)?.rotary ?? false))
+  const hint = h('div', { class: 'pm-note', text: 'Open an axis to see its preview.' })
+  const grid = h('div', { class: 'pm-pv-grid' })
+  const btn = h('button', { class: 'pm-btn pm-sm', type: 'button' })
+  let paused = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+  let dead = false
+  let clock = 0
+  let last = -1
+  let raf = 0
+  let active: AxisKey | null = null
+  let shown = ''
+
+  const draw = () => {
+    // Dimming only means something while the highlighted card is itself open.
+    const dim = cards.some(c => c.key === active && c.isOpen())
+    cards.forEach((c, i) => {
+      if (!c.isOpen())
+        return
+      const lim = c.limits()
+      figs[i].set(lim, previewPose(lim, clock), dim && c.key !== active)
+    })
+  }
+  const frame = (ts: number) => {
+    raf = 0
+    // A long gap (a stalled tab) must not make the needle jump.
+    if (last >= 0)
+      clock += Math.min(0.1, (ts - last) / 1000)
+    last = ts
+    draw()
+    raf = requestAnimationFrame(frame)
+  }
+  const sync = () => {
+    const want = !dead && !paused && !document.hidden && cards.some(c => c.isOpen())
+    if (want && !raf) {
+      last = -1
+      raf = requestAnimationFrame(frame)
+    }
+    else if (!want && raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+    }
+  }
+  const label = () => {
+    btn.textContent = paused ? 'Play preview' : 'Pause preview'
+    btn.setAttribute('aria-pressed', String(paused))
+  }
+  const refresh = () => {
+    const open = cards.filter(c => c.isOpen())
+    const sig = open.map(c => c.key).join()
+    if (sig !== shown) {
+      shown = sig
+      grid.replaceChildren(...open.map(c => figs[cards.indexOf(c)].el))
+      hint.hidden = open.length > 0
+      btn.hidden = !open.length
+    }
+    draw()
+    sync()
+  }
+  btn.addEventListener('click', () => {
+    paused = !paused
+    label()
+    sync()
+  })
+  // Events bubble from the sliders, the fold button and the switch: whatever she touches or focuses becomes the highlighted axis.
+  for (const c of cards) {
+    for (const ev of ['input', 'focusin', 'click']) {
+      c.el.addEventListener(ev, () => {
+        active = c.key
+        refresh()
+      })
+    }
+  }
+  document.addEventListener('visibilitychange', sync)
+  label()
+
+  return {
+    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, grid),
+    refresh,
+    stop() {
+      dead = true
+      document.removeEventListener('visibilitychange', sync)
+      sync()
+    },
+  }
+}
+
 function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: () => void): () => void {
   const cards = pm.axisInfo().axes.map(a => axisCard(a.key, a.label, pm))
+  const preview = previewSection(cards)
   const notes = h('div', { class: 'pm-ax-notes', role: 'status' })
   let shown = ''
 
@@ -989,6 +1154,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
     h('div', { class: 'pm-row' }, h('button', { class: 'pm-link', type: 'button', text: '← Back', onclick: toChat }), h('span', { class: 'pm-title pm-grow', text: 'Axes' }), h('button', { class: 'pm-link', type: 'button', text: 'Settings', onclick: () => ctx.ui.openSettings() })),
     notes,
     ...cards.map(c => c.el),
+    preview.el,
   ))
 
   const render = () => {
@@ -1000,6 +1166,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
       notes.replaceChildren(...msgs.map(text => h('div', { class: 'pm-note', text })))
     }
     info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest))
+    preview.refresh()
   }
   render()
   const off = pm.onChange(render)
@@ -1007,6 +1174,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
   return () => {
     off()
     offSettings()
+    preview.stop()
     for (const c of cards) c.flush()
   }
 }
