@@ -5,16 +5,9 @@ type Limits = Pick<AxisLimits, 'maxSpm' | 'minDepth' | 'maxDepth'>
 /** Where every axis swings around in the preview, % of its range. */
 export const PREVIEW_CENTRE = 50
 
-/** All values in % of the axis range, 0-100. */
 export interface PreviewPose {
-  /** Where the axis is at time t when it runs at its fastest speed and widest swing. */
+  /** Where the axis is at time t when it runs at its fastest speed and widest swing, % of its range. */
   pos: number
-  /** The widest swing she may ever use. */
-  outerLo: number
-  outerHi: number
-  /** The smallest swing. */
-  innerLo: number
-  innerHi: number
 }
 
 // Limits come from saved user config: a bad value must draw as "not moving", never throw or leave the box.
@@ -27,22 +20,10 @@ const depths = (limits: Limits) => {
 }
 
 export function previewPose(limits: Limits, tSec: number): PreviewPose {
-  const { min, max } = depths(limits)
+  const { max } = depths(limits)
   const t = Number.isFinite(tSec) ? tSec : 0
   const pos = PREVIEW_CENTRE + (max / 2) * Math.sin(2 * Math.PI * t * safe(limits.maxSpm) / 60)
-  return {
-    pos: clamp(pos, 0, 100),
-    outerLo: clamp(PREVIEW_CENTRE - max / 2, 0, 100),
-    outerHi: clamp(PREVIEW_CENTRE + max / 2, 0, 100),
-    innerLo: clamp(PREVIEW_CENTRE - min / 2, 0, 100),
-    innerHi: clamp(PREVIEW_CENTRE + min / 2, 0, 100),
-  }
-}
-
-/** Seconds per cycle at the fastest speed; Infinity when it never moves. */
-export function previewPeriodS(limits: Pick<AxisLimits, 'maxSpm'>): number {
-  const spm = safe(limits.maxSpm)
-  return spm > 0 ? 60 / spm : Infinity
+  return { pos: clamp(pos, 0, 100) }
 }
 
 export function previewSummary(label: string, limits: Limits): string {

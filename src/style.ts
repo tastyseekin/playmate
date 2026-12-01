@@ -16,6 +16,7 @@ export const CSS = `
 .pm-switch { display: inline-flex; align-items: center; gap: 6px; color: var(--text-muted); cursor: pointer; user-select: none; }
 .pm-switch input { appearance: none; width: 26px; height: 15px; border-radius: 99px; background: var(--bg-600); position: relative; margin: 0; cursor: pointer; transition: background var(--dur-fast, 120ms); }
 .pm-switch input::after { content: ''; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--text); transition: transform var(--dur-fast, 120ms); }
+.pm-switch input:disabled { opacity: .45; cursor: default; }
 .pm-switch input:checked { background: var(--accent); }
 .pm-switch input:checked::after { transform: translateX(11px); background: var(--accent-contrast); }
 .pm-clock { font-variant-numeric: tabular-nums; color: var(--text-muted); font-size: 11.5px; }
@@ -153,6 +154,7 @@ export const CSS = `
 .pm-ax-tog { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--text-muted); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; transition: transform var(--dur-fast, 120ms); }
 .pm-ax-tog[aria-expanded=true] { transform: rotate(90deg); }
 .pm-ax-tog:hover { color: var(--text); background: var(--bg-700); }
+.pm-ax-tog:disabled { opacity: .35; background: none; color: var(--text-muted); cursor: default; }
 .pm-ax-tog:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
 @media (prefers-reduced-motion: reduce) { .pm-ax-tog { transition: none; } }
 .pm-ax-row { grid-template-columns: 100px 1fr 52px; }
@@ -160,19 +162,7 @@ export const CSS = `
 .pm-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
 .pm-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pm-pv-emu { position: relative; height: 240px; overflow: hidden; border-radius: var(--radius-sm, 6px); background: var(--bg-900); border: 1px solid var(--border); }
-.pm-pv-emu[hidden], .pm-pv-msg[hidden], .pm-sel[hidden] { display: none; }
+.pm-pv-emu[hidden], .pm-pv-msg[hidden] { display: none; }
 .pm-pv-box { position: absolute; inset: 0; }
 .pm-pv-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
-.pm-pv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-.pm-pv-grid:empty { display: none; }
-.pm-pv-item { display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: var(--radius-sm, 6px); background: var(--bg-900); border: 1px solid var(--border); }
-.pm-pv-item[data-dim] { opacity: .55; }
-.pm-pv-svg { display: block; width: 100%; max-width: 180px; height: auto; margin: 0 auto; }
-.pm-pv-svg path, .pm-pv-svg line { fill: none; }
-.pm-pv-track { stroke: var(--bg-700); stroke-width: 8; }
-.pm-pv-outer { stroke: var(--accent); stroke-opacity: .45; stroke-width: 8; }
-.pm-pv-inner { stroke: color-mix(in srgb, var(--accent) 55%, #000); stroke-width: 4; }
-.pm-pv-tick { stroke: var(--text-faint); stroke-opacity: .6; stroke-width: 1; }
-.pm-pv-needle { stroke: var(--text); stroke-width: 2; stroke-linecap: round; }
-.pm-pv-hub { fill: var(--text); }
 `

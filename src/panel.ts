@@ -1,10 +1,9 @@
-import type { AxisKey, AxisLimits } from './axes'
-import type { PreviewPose } from './axesPreview'
-import type { Emu, EmuModel } from './emulator'
+import type { AxisKey, AxisLimits, DeviceModel } from './axes'
+import type { Emu } from './emulator'
 import type { FishVoice } from './fish'
 import type { LogEntry, Playmate } from './session'
 import type { PluginContext } from './types'
-import { AXIS_DEFS } from './axes'
+import { AXIS_KEYS, axisOnModel, DEVICE_MODELS } from './axes'
 import { PREVIEW_CENTRE, previewPose, previewSummary } from './axesPreview'
 import { openEmulator, previewTcode } from './emulator'
 import { parseVoiceId, searchVoices, voiceInfo } from './fish'
@@ -946,6 +945,7 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
   const tog = h('button', { 'class': 'pm-ax-tog', 'type': 'button', 'text': '›', 'aria-controls': bodyId })
   const body = h('div', { class: 'pm-ax-body', id: bodyId }, speed.row, lo.row, hi.row, h('div', { class: 'pm-row' }, testBtn))
   let open = false
+  let avail = true
   let wasOn: boolean | undefined
   const show = () => {
     // hidden also keeps the sliders and Test out of the tab order.
@@ -968,13 +968,22 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
     label,
     flush: save.flush,
     isOpen: () => open,
+    available: () => avail,
     // The sliders' own values, so the preview follows the hand before the debounced save lands.
     limits: (): Pick<AxisLimits, 'maxSpm' | 'minDepth' | 'maxDepth'> => ({ maxSpm: Number(speed.input.value), minDepth: Number(lo.input.value), maxDepth: Number(hi.input.value) }),
-    sync(lim: AxisLimits, canTest: boolean) {
-      onBox.checked = lim.on
-      summary.textContent = lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
+    sync(lim: AxisLimits, canTest: boolean, available: boolean, model: DeviceModel) {
+      avail = available
+      // The stored limits stay as they are; only what is shown and reachable follows the device.
+      onBox.checked = lim.on && available
+      onBox.disabled = !available
+      tog.disabled = !available
+      summary.textContent = !available ? `Not on ${model}` : lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
       // Each On/Off switch resets the fold to match; opening an Off axis by hand lasts until the next one.
-      if (lim.on !== wasOn) {
+      if (!available) {
+        open = false
+        wasOn = undefined
+      }
+      else if (lim.on !== wasOn) {
         wasOn = lim.on
         open = lim.on
       }
@@ -985,106 +994,31 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
         lo.set(lim.minDepth)
         hi.set(lim.maxDepth)
       }
-      testBtn.disabled = !canTest
+      testBtn.disabled = !canTest || !available
     },
   }
 }
 
 type AxisCardHandle = ReturnType<typeof axisCard>
-type PreviewLimits = ReturnType<AxisCardHandle['limits']>
-
-// Schematic sizes: the dial is a fixed 120 degree arc, the track a fixed width, whatever the real device does.
-const DIAL = { x: 60, y: 58, r: 46, sweep: 120 }
-const TRACK = { x: 10, y: 14 }
-
-/** The picture of one axis: a dial for a rotary one, a track for a linear one. Built once, then only its attributes change. */
-function previewFigure(label: string, rotary: boolean) {
-  const f = (v: number) => +v.toFixed(2)
-  const dialPt = (p: number, r: number) => {
-    const a = (p / 100 - 0.5) * DIAL.sweep * Math.PI / 180
-    return [f(DIAL.x + r * Math.sin(a)), f(DIAL.y - r * Math.cos(a))]
-  }
-  const band = (lo: number, hi: number) => {
-    if (!rotary)
-      return `M${TRACK.x + lo} ${TRACK.y}H${TRACK.x + hi}`
-    const [x0, y0] = dialPt(lo, DIAL.r)
-    const [x1, y1] = dialPt(hi, DIAL.r)
-    return `M${x0} ${y0}A${DIAL.r} ${DIAL.r} 0 0 1 ${x1} ${y1}`
-  }
-  const track = svgEl('path', { class: 'pm-pv-track', d: band(0, 100) })
-  const outer = svgEl('path', { class: 'pm-pv-outer' })
-  const inner = svgEl('path', { class: 'pm-pv-inner' })
-  const [tx0, ty0] = rotary ? dialPt(PREVIEW_CENTRE, DIAL.r - 8) : [TRACK.x + PREVIEW_CENTRE, TRACK.y - 11]
-  const [tx1, ty1] = rotary ? dialPt(PREVIEW_CENTRE, DIAL.r + 8) : [TRACK.x + PREVIEW_CENTRE, TRACK.y + 11]
-  const tick = svgEl('line', { class: 'pm-pv-tick', x1: tx0, y1: ty0, x2: tx1, y2: ty1 })
-  const needle = svgEl('line', { class: 'pm-pv-needle', x1: DIAL.x, y1: DIAL.y, x2: DIAL.x, y2: DIAL.y })
-  const root = document.createElementNS(SVG, 'svg')
-  root.setAttribute('class', 'pm-pv-svg')
-  root.setAttribute('viewBox', rotary ? '0 0 120 64' : '0 0 120 28')
-  root.setAttribute('role', 'img')
-  root.append(track, outer, inner, tick, needle)
-  if (rotary)
-    root.append(svgEl('circle', { class: 'pm-pv-hub', cx: DIAL.x, cy: DIAL.y, r: 3 }))
-  const cap = h('div', { class: 'pm-note' })
-  const el = h('div', { class: 'pm-pv-item' }, root, cap)
-  let lastSig = ''
-  return {
-    el,
-    set(lim: PreviewLimits, pose: PreviewPose, dim: boolean) {
-      // Bands and words only change with the limits; the needle moves every frame.
-      const sig = `${lim.maxSpm}|${lim.minDepth}|${lim.maxDepth}`
-      if (sig !== lastSig) {
-        lastSig = sig
-        outer.setAttribute('d', band(pose.outerLo, pose.outerHi))
-        inner.setAttribute('d', band(pose.innerLo, pose.innerHi))
-        const text = previewSummary(label, lim)
-        cap.textContent = text
-        root.setAttribute('aria-label', text)
-      }
-      if (rotary) {
-        const [x, y] = dialPt(pose.pos, DIAL.r + 4)
-        needle.setAttribute('x2', String(x))
-        needle.setAttribute('y2', String(y))
-      }
-      else {
-        const x = TRACK.x + pose.pos
-        needle.setAttribute('x1', String(x))
-        needle.setAttribute('x2', String(x))
-        needle.setAttribute('y1', String(TRACK.y - 11))
-        needle.setAttribute('y2', String(TRACK.y + 11))
-      }
-      el.toggleAttribute('data-dim', dim)
-    },
-  }
-}
-
 // The 3D model is written about 20 times a second; the interval tells it how long to glide between two writes.
 const EMU_WRITE_MS = 50
-const EMU_AXES: Record<EmuModel, AxisKey[]> = { OSR2: ['twist', 'roll', 'pitch'], SR6: ['twist', 'roll', 'pitch', 'surge', 'sway'] }
 
-/** A picture of the user's own limits, one per open card. It reads only the cards' sliders: nothing live and nothing written to the device. */
+/** The 3D picture of the user's own limits, and a sentence per open card. It reads only the cards' sliders: nothing live and nothing written to the device. */
 function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
-  const figs = cards.map(c => previewFigure(c.label, AXIS_DEFS.find(d => d.key === c.key)?.rotary ?? false))
   const hint = h('div', { class: 'pm-note', text: 'Open an axis to see its preview.' })
-  const grid = h('div', { class: 'pm-pv-grid' })
+  const caps = h('div', { class: 'pm-ax-notes' })
   const btn = h('button', { class: 'pm-btn pm-sm', type: 'button' })
-  const modelSel = h('select', { 'class': 'pm-sel', 'aria-label': 'Preview model' },
-    h('option', { value: 'OSR2', text: 'OSR2' }),
-    h('option', { value: 'SR6', text: 'SR6' }),
-  )
-  modelSel.value = 'SR6'
   const emuBox = h('div', { class: 'pm-pv-box' })
   const emuMsg = h('div', { class: 'pm-note pm-pv-msg', text: 'Loading the 3D preview...' })
   const emuWrap = h('div', { class: 'pm-pv-emu' }, emuBox, emuMsg)
-  const emuFail = h('div', { class: 'pm-note', text: 'The 3D preview could not load; this is a drawing of the same limits.' })
+  const emuFail = h('div', { class: 'pm-note', text: 'The 3D preview could not load.' })
   let paused = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
   let dead = false
   let clock = 0
   let last = -1
   let raf = 0
   let active: AxisKey | null = null
-  let shown = ''
-  let model: EmuModel = 'SR6'
+  let model: DeviceModel = 'SR6'
   let emu: Emu | null = null
   let loading = false
   let failed = false
@@ -1099,7 +1033,7 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
       return
     const mover = moving()
     // Every axis of the model gets a frame, so one that moved before returns to the centre.
-    const frames = EMU_AXES[model].map(axis => ({ axis, pos: mover && mover.key === axis ? previewPose(mover.limits(), clock).pos : PREVIEW_CENTRE }))
+    const frames = AXIS_KEYS.filter(k => axisOnModel(k, model)).map(axis => ({ axis, pos: mover && mover.key === axis ? previewPose(mover.limits(), clock).pos : PREVIEW_CENTRE }))
     try {
       emu.write(previewTcode(frames, EMU_WRITE_MS))
     }
@@ -1108,7 +1042,6 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
   const showEmu = () => {
     const open = cards.some(c => c.isOpen())
     emuWrap.hidden = !open || failed
-    modelSel.hidden = emuWrap.hidden
     emuMsg.hidden = !loading
     emuFail.hidden = !open || !failed
   }
@@ -1146,23 +1079,12 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
     openEmulator(ctx, emuBox, model).then(arrived, () => arrived(null))
   }
 
-  const draw = () => {
-    // Dimming only means something while the highlighted card is itself open.
-    const dim = cards.some(c => c.key === active && c.isOpen())
-    cards.forEach((c, i) => {
-      if (!c.isOpen())
-        return
-      const lim = c.limits()
-      figs[i].set(lim, previewPose(lim, clock), dim && c.key !== active)
-    })
-  }
   const frame = (ts: number) => {
     raf = 0
     // A long gap (a stalled tab) must not make the needle jump.
     if (last >= 0)
       clock += Math.min(0.1, (ts - last) / 1000)
     last = ts
-    draw()
     // Slack of a few ms so a 60 Hz screen writes every third frame, not every fourth.
     if (ts - wrote >= EMU_WRITE_MS - 8) {
       wrote = ts
@@ -1186,15 +1108,18 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
     btn.textContent = paused ? 'Play preview' : 'Pause preview'
     btn.setAttribute('aria-pressed', String(paused))
   }
-  const refresh = () => {
-    const open = cards.filter(c => c.isOpen())
-    const sig = open.map(c => c.key).join()
-    if (sig !== shown) {
-      shown = sig
-      grid.replaceChildren(...open.map(c => figs[cards.indexOf(c)].el))
-      hint.hidden = open.length > 0
-      btn.hidden = !open.length
+  const refresh = (next: DeviceModel) => {
+    // A new model needs a new emulator; a failed load is worth another try with it.
+    if (next !== model) {
+      model = next
+      failed = false
+      dropEmu()
     }
+    const open = cards.filter(c => c.isOpen())
+    // The sliders move the numbers without moving the axes, so the words follow every refresh.
+    caps.replaceChildren(...open.map(c => h('div', { class: 'pm-note', text: previewSummary(c.label, c.limits()) })))
+    hint.hidden = open.length > 0
+    btn.hidden = !open.length
     // The 3D view only lives while a card is open: its WebGL context is freed otherwise, and a failed load is tried again next time.
     if (open.length) {
       openEmu()
@@ -1205,15 +1130,8 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
         dropEmu()
     }
     showEmu()
-    draw()
     sync()
   }
-  modelSel.addEventListener('change', () => {
-    model = modelSel.value === 'OSR2' ? 'OSR2' : 'SR6'
-    failed = false
-    dropEmu()
-    refresh()
-  })
   btn.addEventListener('click', () => {
     paused = !paused
     label()
@@ -1223,8 +1141,10 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
   for (const c of cards) {
     for (const ev of ['input', 'focusin', 'click']) {
       c.el.addEventListener(ev, () => {
+        if (!c.available())
+          return
         active = c.key
-        refresh()
+        refresh(model)
       })
     }
   }
@@ -1232,7 +1152,7 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
   label()
 
   return {
-    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), modelSel, btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, emuWrap, emuFail, grid),
+    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, emuWrap, emuFail, caps),
     refresh,
     stop() {
       dead = true
@@ -1246,11 +1166,16 @@ function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
 function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: () => void): () => void {
   const cards = pm.axisInfo().axes.map(a => axisCard(a.key, a.label, pm))
   const preview = previewSection(ctx, cards)
+  const modelSel = h('select', { 'class': 'pm-sel pm-grow', 'aria-label': 'Your device' },
+    ...DEVICE_MODELS.map(m => h('option', { value: m, text: m === 'OSR2' ? 'OSR2 (stroke, twist, roll, pitch)' : 'SR6 (all axes)' })),
+  )
+  modelSel.addEventListener('change', () => pm.setDeviceModel(modelSel.value === 'OSR2' ? 'OSR2' : 'SR6'))
   const notes = h('div', { class: 'pm-ax-notes', role: 'status' })
   let shown = ''
 
   root.append(h('div', { class: 'pm-view pm-scroll' },
     h('div', { class: 'pm-row' }, h('button', { class: 'pm-link', type: 'button', text: '← Back', onclick: toChat }), h('span', { class: 'pm-title pm-grow', text: 'Axes' }), h('button', { class: 'pm-link', type: 'button', text: 'Settings', onclick: () => ctx.ui.openSettings() })),
+    h('label', { class: 'pm-row' }, h('span', { class: 'pm-label', text: 'Your device' }), modelSel),
     notes,
     ...cards.map(c => c.el),
     preview.el,
@@ -1264,8 +1189,11 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
       shown = msgs.join('|')
       notes.replaceChildren(...msgs.map(text => h('div', { class: 'pm-note', text })))
     }
-    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest))
-    preview.refresh()
+    // Set in place, and only when it differs, so a choice being made is not interrupted.
+    if (modelSel.value !== info.model)
+      modelSel.value = info.model
+    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest, a.available, info.model))
+    preview.refresh(info.model)
   }
   render()
   const off = pm.onChange(render)
