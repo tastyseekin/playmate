@@ -93,3 +93,5 @@ A few of her own, in playhound's **Stats → Achievements**: your first session,
 ## Licence
 
 MIT. Use and share it at your own risk; it's adult software that moves a device.
+
+The Axes preview includes the OSR emulator, [osr-emu](https://github.com/ayvasoftware/osr-emu) (MIT, its licence is in the zip as `osr-emu.LICENSE.txt`).
