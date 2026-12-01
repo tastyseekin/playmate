@@ -34,9 +34,31 @@ Her replies carry small tags that playhound turns into motion when the sentence 
 | `[play WHAT]` | put on a video (see below) |
 | `[end]` | end the session |
 
+With **Extra axes** on, she has more tags for the other axes (see [Extra axes](#extra-axes-off-by-default)).
+
 Everything stays inside your limits: her own movement limits in the settings, and playhound's speed ceiling on top of them. **Esc** (panic) stops everything, and the safe word (`red` by default) makes her stop and check in.
 
 **Lead mode** lets her run the session: she speaks up when you're quiet, builds it up and winds it down. You can ask her for more time.
+
+## Extra axes (off by default)
+
+By default she moves only the stroke (up and down). With **Extra axes** switched on in Settings, she can also move twist, roll, pitch, surge and sway, on a device that has them.
+
+It is off twice. The master switch is in Settings, and each axis has its own switch in the panel's **Axes** view. She can't see which axes your device has, so you pick them there.
+
+For each axis you set limits in the Axes view: the fastest speed (cycles per minute, 30 by default), and the smallest and largest swing in percent (10 and 50 by default). They are enforced in the app, whatever she asks for, and playhound's own range and speed ceiling still apply. A **Test** button moves just that axis within its limits.
+
+- `[twist speed 20 depth 40]` sets one axis. `[roll speed x0.5 phase 25]` makes it follow the stroke at half its speed (`x0.5`), with a phase offset.
+- `[twist still]` holds that axis still.
+- `[pattern circle]` moves several axes together as a named pattern (also `figure8`, `rock`, `swirl`, `off`). `[axes off]` turns the extra axes off.
+
+The tags are never spoken.
+
+**Safety:** **Esc**, the safe word and `[stop]` bring every extra axis to the centre and keep it still. `[edge]` holds them at the centre. Her scripted videos play as they are, and axis tags are ignored while one plays. Ending the session or losing the device eases them to the centre.
+
+It needs a playhound that can take axis positions from plugins. Until then the Axes view says it needs a newer playhound, and nothing moves.
+
+**Privacy:** the only new thing sent anywhere is a few more lines in the prompt that already goes to the brain you chose. Nothing else leaves the app.
 
 ## Your library (off by default)
 
