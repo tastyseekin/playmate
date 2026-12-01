@@ -50,7 +50,7 @@ For each axis you set limits in the Axes view: the fastest speed (cycles per min
 
 - `[twist speed 20 depth 40]` sets one axis. `[roll speed x0.5 phase 25]` makes it follow the stroke at half its speed (`x0.5`), with a phase offset.
 - `[twist still]` holds that axis still.
-- `[pattern circle]` moves several axes together as a named pattern (also `figure8`, `rock`, `swirl`, `off`). `[axes off]` turns the extra axes off.
+- `[pattern circle]` moves several axes together as a named pattern (also `figure8`, `rock`, `swirl`, `off`). `[axes off]` brings every extra axis to the centre and keeps it still.
 
 The tags are never spoken.
 
