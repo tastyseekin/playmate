@@ -1,5 +1,7 @@
+import type { AxisConfig, AxisStates } from './axes'
 import type { Limits, MotionState } from './tags'
 import type { PlayerSnapshot, ScriptNow } from './types'
+import { AXIS_KEYS, effectiveSpm, PATTERNS } from './axes'
 import RU_CHARACTERS from './characters-ru.json'
 import { SOUND_TAGS } from './tags'
 
@@ -86,6 +88,8 @@ export interface TechOpts {
   limits: Limits
   edgeSeconds: number
   safeWord: string
+  /** The extra axes the user switched on; omitted or all off adds nothing to the prompt. */
+  axes?: AxisConfig
 }
 
 /** How Russian asks for each shape, so a request maps to the tag reliably. */
@@ -142,11 +146,32 @@ export function systemPrompt(main: string, ch: Character, tech: TechOpts, videos
   if (ch.prompt.trim())
     parts.push(`Your character${ch.name.trim() ? `: ${ch.name.trim()}` : ''}\n${ch.prompt.trim()}`)
   parts.push(technicalBlock(tech))
+  if (tech.axes && AXIS_KEYS.some(k => tech.axes![k].on))
+    parts.push(axesSection(tech.axes))
   if (videos)
     parts.push(videoBlock(videos))
   if (vision)
     parts.push(VISION_NOTE)
   return parts.join('\n\n')
+}
+
+/** The extra axes she may move, with the user's limits; empty when none is on. */
+export function axesSection(cfg: AxisConfig): string {
+  const on = AXIS_KEYS.filter(k => cfg[k].on)
+  if (!on.length)
+    return ''
+  const limits = on.map(k => `  ${k}: up to ${cfg[k].maxSpm} cycles/min, swing ${cfg[k].minDepth}-${cfg[k].maxDepth}%`).join('\n')
+  // The examples use axes that are on, so the prompt never names one the user left off.
+  const [a, b = a] = on
+  return `Extra axes (besides the stroke), which you may move: ${on.join(', ')}.
+- Tags name the axis first: [${a} speed 20 depth 40], [${b} speed x0.5 phase 25]. Only the axes listed above exist; speed, depth and phase are optional, and an axis keeps what you don't set.
+- speed is either absolute, in cycles per minute (one full there and back), or xN: N times the stroke's current speed, so it follows the stroke when you change that. depth is the swing in percent of the axis range; phase is where in its cycle it starts relative to the stroke, in percent of a cycle.
+- [pattern NAME] sets several axes together; NAME is ${[...PATTERNS, 'off'].join(', ')}. [pattern circle] is one example.
+- The user's limits per axis:
+${limits}
+  The app cuts everything down to these anyway.
+- Axis tags are ignored while a scripted video plays, like movement tags.
+- [stop], [axes off] and the safe word bring every axis back to centre.`
 }
 
 /** How she picks videos, and what she knows about the library, when she may. */
@@ -181,11 +206,21 @@ export interface Status {
   video: { title: string, script: ScriptNow | null } | null
   /** What her last [play …] did, once. */
   note?: string
+  /** What the extra axes are doing (see axesBits); '' or absent adds nothing. */
+  axes?: string
 }
 
 const mmss = (s: number) => {
   s = Math.max(0, Math.round(s))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+/** The extra axes that are on, for the status line: 'twist 12/min 40%, roll still'. */
+export function axesBits(states: AxisStates, cfg: AxisConfig, strokeSpm: number): string {
+  return AXIS_KEYS.filter(k => cfg[k].on).map((k) => {
+    const spm = effectiveSpm(states[k], strokeSpm, cfg[k])
+    return spm > 0 ? `${k} ${spm}/min ${states[k].depth}%` : `${k} still`
+  }).join(', ')
 }
 
 export function statusBits(s: Status): string {
@@ -209,7 +244,7 @@ export function statusBits(s: Status): string {
     const end = sc ? `; the video ends in ${mmss(sc.endsInS)}` : ''
     return `${playing}; the device follows the video's script, not you, so send no movement tags now (they're ignored), just talk: ${now}${next}${end}; ${time}; ${s.device ? 'device connected' : 'no device connected'}`
   }
-  return `${playing}; ${motion}; ${time}; ${device}`
+  return `${playing}; ${motion}; ${time}; ${device}${s.axes ? `; ${s.axes}` : ''}`
 }
 
 export const contextLine = (s: Status) => `[now: ${statusBits(s)}${s.note ? `; ${s.note}` : ''}]`
