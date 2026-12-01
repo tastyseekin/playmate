@@ -108,9 +108,9 @@ export function applyAxisMoves(prev: AxisStates, moves: AxisMove[], cfg: AxisCon
       s.shape = m.shape
     if (finite(m.phase))
       s.phase = ((m.phase % 100) + 100) % 100
-    // The swing must not run past either end, also when only the depth changed.
-    if (finite(m.depth) || finite(m.pos))
-      s.pos = clamp(s.pos, s.depth / 2, 100 - s.depth / 2)
+    // The state starts with a default swing the user's limits may forbid, so any move pulls it in; the swing also must not run past either end.
+    s.depth = clamp(s.depth, lim.minDepth, lim.maxDepth)
+    s.pos = clamp(s.pos, s.depth / 2, 100 - s.depth / 2)
     states[m.axis] = s
   }
   const changed = AXIS_KEYS.filter(k => (Object.keys(states[k]) as (keyof AxisState)[]).some(f => states[k][f] !== prev[k][f]))

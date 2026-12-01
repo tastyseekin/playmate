@@ -152,3 +152,13 @@ test('sanitizeAxisConfig keeps valid values and swaps min and max', () => {
     good,
   )
 })
+
+test('a move that sets no depth still pulls the default swing inside the limits', () => {
+  const cfg = defaultAxisConfig()
+  cfg.roll = { on: true, maxSpm: 30, minDepth: 40, maxDepth: 60 }
+  const low = applyAxisMoves(defaultAxisStates(), [{ kind: 'axis', axis: 'roll', ratio: 1 }], cfg)
+  assert.equal(low.states.roll.depth, 40)
+  cfg.roll = { on: true, maxSpm: 30, minDepth: 0, maxDepth: 20 }
+  const high = applyAxisMoves(defaultAxisStates(), [{ kind: 'axis', axis: 'roll', spm: 10 }], cfg)
+  assert.equal(high.states.roll.depth, 20)
+})
