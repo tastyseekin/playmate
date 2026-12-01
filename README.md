@@ -46,7 +46,11 @@ By default she moves only the stroke (up and down). With **Extra axes** switched
 
 It is off twice. The master switch is in Settings, and each axis has its own switch in the panel's **Axes** view. She can't see which axes your device has, so you pick them there.
 
-For each axis you set limits in the Axes view: the fastest speed (cycles per minute, 30 by default), and the smallest and largest swing in percent (10 and 50 by default). They are enforced in the app, whatever she asks for, and playhound's own range and speed ceiling still apply. A **Test** button moves just that axis within its limits.
+For each axis you set limits in the Axes view: the fastest speed (cycles per minute, 30 by default), and the smallest and largest swing in percent (10 and 50 by default). They are enforced in the app, whatever she asks for, and playhound's own range and speed ceiling still apply. A **Test** button moves just that axis within its limits. An axis that is off folds to one row; switch it on and it opens (or open it yourself to set its limits first).
+
+Below the cards, **Preview** draws every open axis moving at the most she could ever do with your limits: her fastest speed and widest swing, a ghost for the smallest swing, and one sentence per axis. It is only a picture of your own settings: it never reads what the device is doing, never moves it, and works while something plays. **Pause** stops it, and it stays still if your system asks for less motion.
+
+She uses the axes you switch on without being asked, gently and inside your limits, and she is told when you switch one on or off, so she picks it up in her next reply.
 
 - `[twist speed 20 depth 40]` sets one axis. `[roll speed x0.5 phase 25]` makes it follow the stroke at half its speed (`x0.5`), with a phase offset.
 - `[twist still]` holds that axis still.
@@ -56,7 +60,7 @@ The tags are never spoken.
 
 **Safety:** **Esc**, the safe word and `[stop]` bring every extra axis to the centre and keep it still. `[edge]` holds them at the centre. Her scripted videos play as they are, and axis tags are ignored while one plays. Ending the session or losing the device eases them to the centre.
 
-It needs a playhound that can take axis positions from plugins. Until then the Axes view says it needs a newer playhound, and nothing moves.
+It needs a playhound that can take axis positions from plugins. Until then the Axes view says it needs a newer playhound, and nothing moves (the preview still works).
 
 **Privacy:** the only new thing sent anywhere is a few more lines in the prompt that already goes to the brain you chose. Nothing else leaves the app.
 
