@@ -1114,3 +1114,136 @@ test('the axes note is merged with a play note', () => {
   assert.equal(axesNote(pm), '')
   pm.dispose()
 })
+
+test('the device model is the SR6 until the user says otherwise, and the axisInfo says so', () => {
+  const { pm } = axisSession()
+  assert.equal(pm.deviceModel, 'SR6')
+  const info = pm.axisInfo()
+  assert.equal(info.model, 'SR6')
+  assert.equal(info.axes.every(a => a.available), true)
+  pm.dispose()
+})
+
+test('the device model round-trips through storage, and garbage falls back to the SR6', async () => {
+  const { ctx, pm, stored } = axisSession()
+  pm.setDeviceModel('OSR2')
+  assert.equal(stored.get('axesModel'), 'OSR2')
+  pm.dispose()
+  const again = new Playmate(ctx, { tickMs: 1e9, axisOut: new RecordingAxisOutput() })
+  await again.loadAxes()
+  assert.equal(again.deviceModel, 'OSR2')
+  for (const junk of [undefined, null, 'osr2', 7, {}]) {
+    stored.set('axesModel', junk)
+    await again.loadAxes()
+    assert.equal(again.deviceModel, 'SR6', JSON.stringify(junk))
+  }
+  again.setDeviceModel('nonsense' as any)
+  assert.equal(again.deviceModel, 'SR6')
+  again.dispose()
+})
+
+test('on the OSR2 surge and sway tags and a pattern that would use them move nothing, roll and pitch still do', () => {
+  const { pm, out } = drivenSession(['surge', 'sway'])
+  pm.setDeviceModel('OSR2')
+  out.calls.length = 0
+  pm.apply([{ kind: 'speed', value: 40 }, axis('surge', { spm: 20 }), axis('sway', { spm: 20 }), { kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(sets(out), [])
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.setAxisLimits('roll', { on: true })
+  pm.setAxisLimits('pitch', { on: true })
+  pm.apply([axis('surge', { spm: 20 }), { kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(sets(out).map(c => c.axis).sort(), ['pitch', 'roll'])
+  assert.equal(pm.axes.surge.spm, 0)
+  pm.dispose()
+})
+
+test('the prompt on the OSR2 never names surge or sway, even when they are stored on', () => {
+  const { pm } = drivenSession(['twist', 'surge', 'sway'])
+  assert.match(pm.system(), /surge/)
+  pm.setDeviceModel('OSR2')
+  assert.equal(pm.axisConfig.surge.on, true)
+  assert.match(pm.system(), /Extra axes \(besides the stroke\)[^]*twist/)
+  assert.doesNotMatch(pm.system(), /surge|sway/i)
+  pm.setAxisLimits('twist', { on: false })
+  assert.equal(pm.axesActive(), false)
+  assert.doesNotMatch(pm.system(), /surge|sway|Extra axes/i)
+  pm.dispose()
+})
+
+test('switching to the OSR2 stills the running surge and only the axes it lacks, the stored config stays, and back on the SR6 nothing moves', () => {
+  const { pm, out } = drivenSession(['twist', 'surge', 'sway'])
+  pm.apply([{ kind: 'speed', value: 40 }, axis('twist', { spm: 12 }), axis('surge', { spm: 12 }), axis('sway', { spm: 12 })])
+  out.calls.length = 0
+  pm.setDeviceModel('OSR2')
+  assert.deepEqual(out.calls, [{ op: 'still', axis: 'surge' }, { op: 'still', axis: 'sway' }])
+  assert.equal(out.running.has('twist'), true)
+  assert.equal(pm.axes.surge.spm, 0)
+  assert.equal(pm.axes.twist.spm, 12)
+  assert.equal(pm.axisConfig.surge.on, true)
+  assert.equal(pm.axisConfig.sway.on, true)
+  assert.equal(pm.axisInfo().axes.find(a => a.key === 'surge')!.limits.on, true)
+  out.calls.length = 0
+  pm.setDeviceModel('SR6')
+  assert.deepEqual(out.calls, [])
+  assert.equal(pm.axesActive(), true)
+  assert.equal(pm.axisConfig.surge.on, true)
+  pm.dispose()
+})
+
+test('switching to the OSR2 ends a running test of surge', () => {
+  const { pm, out } = drivenSession(['surge'])
+  pm.testAxis('surge')
+  assert.equal(out.running.has('surge'), true)
+  pm.setDeviceModel('OSR2')
+  assert.equal(out.running.has('surge'), false)
+  pm.dispose()
+})
+
+test('on the OSR2 surge and sway are not available and cannot be tested', () => {
+  const { pm, out } = drivenSession(['twist', 'surge', 'sway'])
+  assert.equal(pm.canTestAxis('surge'), true)
+  pm.setDeviceModel('OSR2')
+  const info = pm.axisInfo()
+  assert.equal(info.model, 'OSR2')
+  assert.deepEqual(info.axes.filter(a => !a.available).map(a => a.key), ['surge', 'sway'])
+  assert.deepEqual(info.axes.filter(a => a.canTest).map(a => a.key), ['twist'])
+  out.calls.length = 0
+  pm.testAxis('surge')
+  pm.testAxis('sway')
+  assert.deepEqual(out.calls, [])
+  pm.dispose()
+})
+
+test('a limit changed for surge on the OSR2 sends nothing and is kept for the SR6', () => {
+  const { pm, out } = drivenSession(['twist'])
+  pm.setDeviceModel('OSR2')
+  out.calls.length = 0
+  pm.setAxisLimits('surge', { on: true, maxSpm: 20 })
+  assert.deepEqual(sets(out), [])
+  assert.deepEqual(pm.axisConfig.surge, { on: true, maxSpm: 20, minDepth: 10, maxDepth: 50 })
+  pm.dispose()
+})
+
+test('the axes note follows the model: switching to the OSR2 and back tells what went and what came back', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('surge', { on: true })
+  axesNote(pm)
+  pm.setDeviceModel('OSR2')
+  assert.equal(axesNote(pm), 'the user switched off surge; do not use it')
+  assert.equal(axesNote(pm), '')
+  pm.setDeviceModel('SR6')
+  assert.equal(axesNote(pm), 'the user just switched on surge; use it')
+  pm.dispose()
+})
+
+test('a model change that leaves no axis counted still names the axis it took away', () => {
+  const { pm } = axisSession()
+  pm.running = true
+  pm.setAxisLimits('sway', { on: true })
+  axesNote(pm)
+  pm.setDeviceModel('OSR2')
+  assert.equal(axesNote(pm), 'the user switched off sway; do not use it')
+  pm.dispose()
+})

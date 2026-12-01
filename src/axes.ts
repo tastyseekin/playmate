@@ -18,14 +18,16 @@ export interface AxisDef {
   label: string
   /** Rotation (twist, roll, pitch) as opposed to a linear axis. */
   rotary: boolean
+  /** Only the SR6 has it: the OSR2 has no such axis. */
+  sr6Only: boolean
 }
 
 export const AXIS_DEFS: readonly AxisDef[] = [
-  { key: 'twist', channel: 'R0', label: 'Twist', rotary: true },
-  { key: 'roll', channel: 'R1', label: 'Roll', rotary: true },
-  { key: 'pitch', channel: 'R2', label: 'Pitch', rotary: true },
-  { key: 'surge', channel: 'L1', label: 'Surge', rotary: false },
-  { key: 'sway', channel: 'L2', label: 'Sway', rotary: false },
+  { key: 'twist', channel: 'R0', label: 'Twist', rotary: true, sr6Only: false },
+  { key: 'roll', channel: 'R1', label: 'Roll', rotary: true, sr6Only: false },
+  { key: 'pitch', channel: 'R2', label: 'Pitch', rotary: true, sr6Only: false },
+  { key: 'surge', channel: 'L1', label: 'Surge', rotary: false, sr6Only: true },
+  { key: 'sway', channel: 'L2', label: 'Sway', rotary: false, sr6Only: true },
 ]
 
 /** What the user allows on one axis (the stroke's equivalents are maxSpm, minDepth, maxDepth in Settings). */
@@ -46,6 +48,27 @@ export const DEFAULT_AXIS_LIMITS: AxisLimits = { on: false, maxSpm: 30, minDepth
 
 export const defaultAxisConfig = (): AxisConfig =>
   Object.fromEntries(AXIS_KEYS.map(k => [k, { ...DEFAULT_AXIS_LIMITS }])) as AxisConfig
+
+/** The device the axes are for: the OSR2 has stroke, twist, roll and pitch, the SR6 also surge and sway. */
+export type DeviceModel = 'OSR2' | 'SR6'
+export const DEVICE_MODELS: readonly DeviceModel[] = ['OSR2', 'SR6']
+export const DEFAULT_DEVICE_MODEL: DeviceModel = 'SR6'
+
+export const axisOnModel = (key: AxisKey, model: DeviceModel): boolean =>
+  model === 'SR6' || !AXIS_DEFS.find(d => d.key === key)?.sr6Only
+
+/** The model comes from storage: anything but a known OSR2 is the default. */
+export const sanitizeDeviceModel = (raw: unknown): DeviceModel => raw === 'OSR2' ? 'OSR2' : DEFAULT_DEVICE_MODEL
+
+/** A copy in which an axis the model lacks is off, so it is treated like an axis the user switched off. Limits stay as they are. */
+export function modelAxisConfig(cfg: AxisConfig, model: DeviceModel): AxisConfig {
+  const out = { ...cfg }
+  for (const k of AXIS_KEYS) {
+    if (!axisOnModel(k, model))
+      out[k] = { ...cfg[k], on: false }
+  }
+  return out
+}
 
 /** What she last asked one axis to do. */
 export interface AxisState {

@@ -1,4 +1,4 @@
-import type { AxisConfig, AxisKey, AxisLimits, AxisStates } from './axes'
+import type { AxisConfig, AxisKey, AxisLimits, AxisStates, DeviceModel } from './axes'
 import type { AxisOutput } from './axisOutput'
 import type { TtsStream } from './fish'
 import type { Character } from './prompt'
@@ -7,7 +7,7 @@ import type { Sentence } from './splitter'
 import type { Limits, Move, MotionState } from './tags'
 import type { MotionControl, PluginContext } from './types'
 import { Speaker } from './audio'
-import { applyAxisMoves, AXIS_DEFS, AXIS_KEYS, defaultAxisConfig, defaultAxisStates, effectiveSpm, sanitizeAxisConfig } from './axes'
+import { applyAxisMoves, axisOnModel, AXIS_DEFS, AXIS_KEYS, DEFAULT_DEVICE_MODEL, defaultAxisConfig, defaultAxisState, defaultAxisStates, effectiveSpm, modelAxisConfig, sanitizeAxisConfig, sanitizeDeviceModel } from './axes'
 import { createAxisOutput, guardedOutput } from './axisOutput'
 import { Awards } from './awards'
 import { expandPattern } from './combos'
@@ -116,6 +116,8 @@ export class Playmate {
   chars: Character[] = clone(DEFAULT_CHARACTERS)
   /** What the user allows per extra axis, and what she last asked of each. */
   axisConfig: AxisConfig = defaultAxisConfig()
+  /** Which device the axes are for; an axis it lacks counts as switched off, whatever is stored for it. */
+  deviceModel: DeviceModel = DEFAULT_DEVICE_MODEL
   axes: AxisStates = defaultAxisStates()
   readonly axisOut: AxisOutput
   private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
@@ -239,7 +241,7 @@ export class Playmate {
       lead: s.lead,
       video: this.videoPlaying() ? { title: this.currentVideoTitle(), script: this.ctx.player.script?.() ?? null } : null,
       note: [this.takePlayNote(), this.takeAxesNote()].filter(Boolean).join('; '),
-      ...(this.axesActive() ? { axes: axesBits(this.axes, this.axisConfig, this.motion.spm) } : {}),
+      ...(this.axesActive() ? { axes: axesBits(this.axes, this.modelConfig(), this.motion.spm) } : {}),
     }
   }
 
@@ -301,7 +303,7 @@ export class Playmate {
     const list = (ks: AxisKey[]) => ks.length > 1 ? `${ks.slice(0, -1).join(', ')} and ${ks.at(-1)}` : ks[0]
     const them = (ks: AxisKey[]) => ks.length > 1 ? 'them' : 'it'
     // An axis that is still on but no longer counts went with the master switch, so it is not named.
-    const off = gone.filter(k => !this.axisConfig[k].on)
+    const off = gone.filter(k => !this.modelConfig()[k].on)
     const bits: string[] = []
     if (added.length)
       bits.push(`the user just switched on ${list(added)}; use ${them(added)}`)
@@ -461,7 +463,7 @@ export class Playmate {
 
   system() {
     const s = this.settings()
-    return systemPrompt(this.mainPrompt(), this.character(), { language: this.language(), limits: this.limits(), edgeSeconds: s.edgeSeconds, safeWord: s.safeWord.trim() || 'red', ...(this.axesActive() ? { axes: this.axisConfig } : {}) }, s.libraryOn && this.canPickVideos() ? this.overview : '', this.visionOn())
+    return systemPrompt(this.mainPrompt(), this.character(), { language: this.language(), limits: this.limits(), edgeSeconds: s.edgeSeconds, safeWord: s.safeWord.trim() || 'red', ...(this.axesActive() ? { axes: this.modelConfig() } : {}) }, s.libraryOn && this.canPickVideos() ? this.overview : '', this.visionOn())
   }
 
   isDefaultChar(id: string) {
@@ -587,6 +589,12 @@ export class Playmate {
     catch (e) {
       this.ctx.log('could not load axes', e)
     }
+    try {
+      this.deviceModel = sanitizeDeviceModel(await this.ctx.storage.get('axesModel'))
+    }
+    catch (e) {
+      this.ctx.log('could not load the device model', e)
+    }
     this.emit()
   }
 
@@ -600,14 +608,45 @@ export class Playmate {
     this.emit()
   }
 
+  private async saveDeviceModel() {
+    try {
+      await this.ctx.storage.set('axesModel', this.deviceModel)
+    }
+    catch (e) {
+      this.ctx.log('could not save the device model', e)
+    }
+    this.emit()
+  }
+
+  /** The user's limits with every axis the device lacks switched off, for everything that decides what may move. */
+  private modelConfig(): AxisConfig {
+    return modelAxisConfig(this.axisConfig, this.deviceModel)
+  }
+
+  /** An axis the new model lacks is stilled like one that was switched off; the stored limits stay for when the model changes back. */
+  setDeviceModel(model: DeviceModel) {
+    const next = sanitizeDeviceModel(model)
+    if (next !== this.deviceModel) {
+      this.deviceModel = next
+      for (const k of AXIS_KEYS) {
+        if (axisOnModel(k, next))
+          continue
+        this.endAxisTest(k)
+        this.axes = { ...this.axes, [k]: defaultAxisState() }
+        this.axisOut.still(k)
+      }
+    }
+    void this.saveDeviceModel()
+  }
+
   /** The master switch is on, the host can drive extra axes, and the user switched one on. */
   axesActive(): boolean {
-    return this.settings().extraAxes && this.axisOut.available && AXIS_KEYS.some(k => this.axisConfig[k].on)
+    return this.settings().extraAxes && this.axisOut.available && AXIS_KEYS.some(k => this.modelConfig()[k].on)
   }
 
   /** The axes she is told about and may move: none unless the whole feature is usable. */
   private countedAxes(): AxisKey[] {
-    return this.axesActive() ? AXIS_KEYS.filter(k => this.axisConfig[k].on) : []
+    return this.axesActive() ? AXIS_KEYS.filter(k => this.modelConfig()[k].on) : []
   }
 
   /** Change one axis's limits; what is out of range is held to range, and a running axis is held to the new limits. */
@@ -634,12 +673,13 @@ export class Playmate {
     this.axisConfig = { ...this.axisConfig, [key]: next }
     // A test started under the old limits must not outlive them.
     this.endAxisTest(key)
-    if (!next.on) {
+    const cfg = this.modelConfig()
+    if (!cfg[key].on) {
       this.axes = { ...this.axes, [key]: { ...this.axes[key], spm: 0, ratio: null } }
       this.axisOut.still(key)
     }
     else {
-      const { states } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], this.axisConfig)
+      const { states } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], cfg)
       this.axes = states
       // Through the same guards as her tags; it stills the axis when the new limits leave it no speed.
       if (ran)
@@ -653,20 +693,21 @@ export class Playmate {
     return {
       masterOn: this.settings().extraAxes,
       available: this.axisOut.available,
-      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
+      model: this.deviceModel,
+      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, available: axisOnModel(d.key, this.deviceModel), limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
     }
   }
 
   /** A test would move this axis: the switches are on and nothing else has the device. Not over her own moves either, the test would overwrite the axis and then still it. */
   canTestAxis(key: AxisKey): boolean {
-    return !!this.axisConfig[key]?.on && this.axesActive() && !this.ctx.safety.panicked() && !this.safeHold && this.edgeUntil <= Date.now() && !this.scriptBusy() && !this.axisRuns(key)
+    return !!this.modelConfig()[key]?.on && this.axesActive() && !this.ctx.safety.panicked() && !this.safeHold && this.edgeUntil <= Date.now() && !this.scriptBusy() && !this.axisRuns(key)
   }
 
   /** Move only this axis for a few seconds, gently and well inside its own limits, so the user can see what it does. */
   testAxis(key: AxisKey) {
     if (!this.canTestAxis(key))
       return
-    const lim = this.axisConfig[key]
+    const lim = this.modelConfig()[key]
     clearTimeout(this.axisTests.get(key))
     this.axisOut.set(key, { spm: Math.min(10, lim.maxSpm), depth: (lim.minDepth + lim.maxDepth) / 2, pos: 50, shape: 'sine', phase: 0 })
     this.axisTests.set(key, setTimeout(() => this.endAxisTest(key), AXIS_TEST_MS))
@@ -708,8 +749,9 @@ export class Playmate {
 
   /** Her axis and pattern tags, held to the user's limits; a pattern is first made into the moves it stands for. */
   private moveAxes(moves: Move[]) {
-    const axisMoves = moves.flatMap(m => m.kind === 'pattern' ? expandPattern(m.name, this.axisConfig) : m.kind === 'axis' ? [m] : [])
-    const { states, changed } = applyAxisMoves(this.axes, axisMoves, this.axisConfig)
+    const cfg = this.modelConfig()
+    const axisMoves = moves.flatMap(m => m.kind === 'pattern' ? expandPattern(m.name, cfg) : m.kind === 'axis' ? [m] : [])
+    const { states, changed } = applyAxisMoves(this.axes, axisMoves, cfg)
     this.axes = states
     for (const k of changed)
       this.pushAxis(k)
@@ -720,7 +762,7 @@ export class Playmate {
     // Nothing moves while the stroke isn't hers to move: edge hold, safe word, panic, a script or no control.
     if (!this.axesActive() || !this.control?.active || this.safeHold || this.edgeUntil > Date.now() || this.scriptBusy() || this.ctx.safety.panicked())
       return
-    const lim = this.axisConfig[key]
+    const lim = this.modelConfig()[key]
     const st = this.axes[key]
     // Her tag replaces a running test; its timer must not still the axis later.
     clearTimeout(this.axisTests.get(key))

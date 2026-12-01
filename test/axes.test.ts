@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyAxisMoves, defaultAxisConfig, defaultAxisStates, effectiveSpm, sanitizeAxisConfig } from '../src/axes.ts'
+import { applyAxisMoves, axisOnModel, AXIS_DEFS, AXIS_KEYS, DEFAULT_DEVICE_MODEL, defaultAxisConfig, defaultAxisStates, DEVICE_MODELS, effectiveSpm, modelAxisConfig, sanitizeAxisConfig, sanitizeDeviceModel } from '../src/axes.ts'
 
 const lim = { on: true, maxSpm: 60, minDepth: 20, maxDepth: 80 }
 
@@ -172,4 +172,36 @@ test('a move that sets no depth still pulls the default swing inside the limits'
   cfg.roll = { on: true, maxSpm: 30, minDepth: 0, maxDepth: 20 }
   const high = applyAxisMoves(defaultAxisStates(), [{ kind: 'axis', axis: 'roll', spm: 10 }], cfg)
   assert.equal(high.states.roll.depth, 20)
+})
+
+test('the OSR2 lacks exactly surge and sway, the SR6 has every axis', () => {
+  assert.deepEqual(AXIS_DEFS.filter(d => d.sr6Only).map(d => d.key), ['surge', 'sway'])
+  assert.deepEqual(AXIS_KEYS.filter(k => axisOnModel(k, 'OSR2')), ['twist', 'roll', 'pitch'])
+  assert.deepEqual(AXIS_KEYS.filter(k => axisOnModel(k, 'SR6')), [...AXIS_KEYS])
+  assert.deepEqual(DEVICE_MODELS, ['OSR2', 'SR6'])
+  assert.equal(DEFAULT_DEVICE_MODEL, 'SR6')
+})
+
+test('only OSR2 is read as OSR2, anything else is the SR6', () => {
+  assert.equal(sanitizeDeviceModel('OSR2'), 'OSR2')
+  assert.equal(sanitizeDeviceModel('SR6'), 'SR6')
+  for (const junk of [undefined, null, 'osr2', 'SR5', '', 2, {}, ['OSR2']])
+    assert.equal(sanitizeDeviceModel(junk), 'SR6', JSON.stringify(junk))
+})
+
+test('the OSR2 config has surge and sway off in a copy and keeps every limit', () => {
+  const all = Object.fromEntries(AXIS_KEYS.map(k => [k, { ...lim }])) as ReturnType<typeof defaultAxisConfig>
+  const before = structuredClone(all)
+  const osr2 = modelAxisConfig(all, 'OSR2')
+  assert.deepEqual(AXIS_KEYS.filter(k => osr2[k].on), ['twist', 'roll', 'pitch'])
+  assert.deepEqual(osr2.surge, { ...lim, on: false })
+  assert.deepEqual(osr2.sway, { ...lim, on: false })
+  assert.deepEqual(osr2.twist, lim)
+  assert.deepEqual(all, before)
+  assert.notEqual(osr2, all)
+})
+
+test('the SR6 config equals the stored one', () => {
+  const all = { ...cfg(), surge: { ...lim }, sway: { ...lim } }
+  assert.deepEqual(modelAxisConfig(all, 'SR6'), all)
 })
