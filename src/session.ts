@@ -121,6 +121,8 @@ export class Playmate {
   axes: AxisStates = defaultAxisStates()
   readonly axisOut: AxisOutput
   private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
+  /** The drivable axes the view was last told about; null while the output is unavailable. */
+  private outputSeen: string | null
   private offPlayer?: () => void
   private offSettings?: () => void
 
@@ -147,6 +149,7 @@ export class Playmate {
 
   constructor(private ctx: PluginContext, opts: { tickMs?: number, axisOut?: AxisOutput } = {}) {
     this.axisOut = guardedOutput(opts.axisOut ?? createAxisOutput(ctx), ctx.log)
+    this.outputSeen = this.axisOut.available ? AXIS_KEYS.filter(k => this.axisOut.canDrive(k)).join() : null
     this.awards = new Awards(ctx)
     this.awards.define()
     this.tickTimer = setInterval(() => this.tick(), opts.tickMs ?? 1000)
@@ -690,11 +693,13 @@ export class Playmate {
 
   /** What the Axes view shows: copies, so the panel can't change the limits behind the session's back. */
   axisInfo() {
+    const available = this.axisOut.available
     return {
       masterOn: this.settings().extraAxes,
-      available: this.axisOut.available,
+      available,
       model: this.deviceModel,
-      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, available: axisOnModel(d.key, this.deviceModel), limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
+      // Without an output the view says so itself; a channel the host doesn't list is one it will not move.
+      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, available: axisOnModel(d.key, this.deviceModel), drivable: !available || this.axisOut.canDrive(d.key), limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
     }
   }
 
@@ -742,9 +747,19 @@ export class Playmate {
 
   /** The axes run only while she has the device: a script playing, lost control or the master switch off stops them. */
   private guardAxes() {
+    this.watchOutput()
     const busy = this.axisTests.size > 0 || AXIS_KEYS.some(k => this.axisRuns(k))
     if (busy && (this.scriptBusy() || !this.axesActive() || (this.running && !this.control?.active)))
       this.stopAxes()
+  }
+
+  /** The host can gain or lose the axes at any time (device connected or lost, the user enabling one in playhound): the view redraws when that changes. */
+  private watchOutput() {
+    const seen = this.axisOut.available ? AXIS_KEYS.filter(k => this.axisOut.canDrive(k)).join() : null
+    if (seen === this.outputSeen)
+      return
+    this.outputSeen = seen
+    this.emit()
   }
 
   /** Her axis and pattern tags, held to the user's limits; a pattern is first made into the moves it stands for. */

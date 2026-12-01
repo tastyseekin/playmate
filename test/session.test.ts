@@ -842,7 +842,7 @@ function throwingOutput() {
     calls.push(what)
     throw new Error(`${what} failed`)
   }
-  const out: AxisOutput = { available: true, set: fail('set'), still: fail('still'), stopAll: fail('stopAll'), release: fail('release') }
+  const out: AxisOutput = { available: true, canDrive: () => true, set: fail('set'), still: fail('still'), stopAll: fail('stopAll'), release: fail('release') }
   return { out, calls }
 }
 
@@ -1245,5 +1245,89 @@ test('a model change that leaves no axis counted still names the axis it took aw
   axesNote(pm)
   pm.setDeviceModel('OSR2')
   assert.equal(axesNote(pm), 'the user switched off sway; do not use it')
+  pm.dispose()
+})
+
+/** An output the host can gain, lose or narrow at any time, over a recording one. */
+function switchableOutput() {
+  const rec = new RecordingAxisOutput()
+  const state = { available: true, drivable: new Set<AxisKey>(AXIS_KEYS) }
+  const out: AxisOutput = {
+    get available() {
+      return state.available
+    },
+    canDrive: k => state.drivable.has(k),
+    set: (k, t) => rec.set(k, t),
+    still: k => rec.still(k),
+    stopAll: () => rec.stopAll(),
+    release: () => rec.release(),
+  }
+  return { out, rec, state }
+}
+
+async function switchableSession() {
+  const f = fakeCtx(idle, { extraAxes: true })
+  const sw = switchableOutput()
+  const pm = new Playmate(f.ctx, { tickMs: 1e9, axisOut: sw.out })
+  pm.control = f.ctx.motion.take()
+  pm.setAxisLimits('twist', { on: true })
+  pm.setAxisLimits('roll', { on: true })
+  sw.rec.calls.length = 0
+  // Let what the setup queued reach the listeners before counting.
+  await new Promise(r => setImmediate(r))
+  let redraws = 0
+  pm.onChange(() => void redraws++)
+  const tick = async () => {
+    ;(pm as any).tick()
+    await Promise.resolve()
+  }
+  return { ...sw, pm, tick, redraws: () => redraws }
+}
+
+test('the view redraws when the output becomes available, unavailable or changes its axes', async () => {
+  const { pm, state, tick, redraws } = await switchableSession()
+  await tick()
+  assert.equal(redraws(), 0)
+  state.available = false
+  await tick()
+  assert.equal(redraws(), 1)
+  await tick()
+  assert.equal(redraws(), 1)
+  state.available = true
+  await tick()
+  assert.equal(redraws(), 2)
+  state.drivable.delete('roll')
+  await tick()
+  assert.equal(redraws(), 3)
+  pm.dispose()
+})
+
+test('axisInfo says which axes the host will not drive, but only while the output is available', async () => {
+  const { pm, state } = await switchableSession()
+  const drivable = () => Object.fromEntries(pm.axisInfo().axes.map(a => [a.key, a.drivable]))
+  assert.deepEqual(drivable(), { twist: true, roll: true, pitch: true, surge: true, sway: true })
+  state.drivable.delete('roll')
+  state.drivable.delete('sway')
+  assert.deepEqual(drivable(), { twist: true, roll: false, pitch: true, surge: true, sway: false })
+  state.available = false
+  assert.deepEqual(drivable(), { twist: true, roll: true, pitch: true, surge: true, sway: true })
+  pm.dispose()
+})
+
+test('losing the output stills the axes and forgets their states; the next one starts clean', async () => {
+  const { pm, rec, state, tick } = await switchableSession()
+  pm.apply([axis('twist', { spm: 20 })])
+  assert.ok(pm.axes.twist.spm > 0)
+  assert.ok(rec.running.has('twist'))
+  state.available = false
+  await tick()
+  assert.equal(rec.calls.at(-1)?.op, 'stopAll')
+  assert.equal(rec.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  const n = rec.calls.length
+  state.available = true
+  await tick()
+  assert.equal(rec.calls.length, n)
+  assert.deepEqual(pm.axes, defaultAxisStates())
   pm.dispose()
 })
