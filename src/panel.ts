@@ -935,18 +935,40 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
     pm.testAxis(key)
   })
 
+  // Off axes fold up so the view stays short. A real button, not details: the switch shares the row and must not toggle it.
+  const summary = h('span', { class: 'pm-ax-sum' })
+  const bodyId = `pm-ax-body-${key}`
+  const tog = h('button', { 'class': 'pm-ax-tog', 'type': 'button', 'text': '›', 'aria-controls': bodyId })
+  const body = h('div', { class: 'pm-ax-body', id: bodyId }, speed.row, lo.row, hi.row, h('div', { class: 'pm-row' }, testBtn))
+  let open = false
+  let wasOn: boolean | undefined
+  const show = () => {
+    // hidden also keeps the sliders and Test out of the tab order.
+    body.hidden = !open
+    tog.setAttribute('aria-expanded', String(open))
+    tog.setAttribute('aria-label', name(open ? 'hide limits' : 'show limits'))
+  }
+  tog.addEventListener('click', () => {
+    open = !open
+    show()
+  })
+
   const el = h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': label },
-    h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: label }), h('label', { class: 'pm-switch' }, onBox, 'On')),
-    speed.row,
-    lo.row,
-    hi.row,
-    h('div', { class: 'pm-row' }, testBtn),
+    h('div', { class: 'pm-row' }, h('span', { class: 'pm-label', text: label }), summary, h('label', { class: 'pm-switch' }, onBox, 'On'), tog),
+    body,
   )
   return {
     el,
     flush: save.flush,
     sync(lim: AxisLimits, canTest: boolean) {
       onBox.checked = lim.on
+      summary.textContent = lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
+      // Each On/Off switch resets the fold to match; opening an Off axis by hand lasts until the next one.
+      if (lim.on !== wasOn) {
+        wasOn = lim.on
+        open = lim.on
+      }
+      show()
       // A value still waiting to be saved wins over the stored one, or the slider would jump under the hand.
       if (!Object.keys(patch).length) {
         speed.set(lim.maxSpm)

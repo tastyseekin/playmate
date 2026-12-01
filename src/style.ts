@@ -147,6 +147,14 @@ export const CSS = `
 .pm-result-title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pm-ax-notes { display: flex; flex-direction: column; gap: 4px; }
 .pm-ax-notes:empty { display: none; }
+.pm-ax-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-faint); font-size: 11.5px; }
+.pm-ax-body { display: flex; flex-direction: column; gap: 6px; }
+.pm-ax-body[hidden] { display: none; }
+.pm-ax-tog { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm, 6px); background: none; color: var(--text-muted); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; transition: transform var(--dur-fast, 120ms); }
+.pm-ax-tog[aria-expanded=true] { transform: rotate(90deg); }
+.pm-ax-tog:hover { color: var(--text); background: var(--bg-700); }
+.pm-ax-tog:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+@media (prefers-reduced-motion: reduce) { .pm-ax-tog { transition: none; } }
 .pm-ax-row { grid-template-columns: 100px 1fr 52px; }
 .pm-ax-row b { color: var(--text); font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .pm-range { width: 100%; min-width: 0; margin: 0; accent-color: var(--accent); }
