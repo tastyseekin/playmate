@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createAxisOutput, NullAxisOutput, RecordingAxisOutput } from '../src/axisOutput.ts'
+import { createAxisOutput, guardedOutput, NullAxisOutput, RecordingAxisOutput } from '../src/axisOutput.ts'
 import type { AxisTarget } from '../src/axisOutput.ts'
 import type { PluginContext } from '../src/types.ts'
 
@@ -72,4 +72,33 @@ test('RecordingAxisOutput: the available option', () => {
   assert.equal(new RecordingAxisOutput({ available: false }).available, false)
   assert.equal(new RecordingAxisOutput({ available: true }).available, true)
   assert.equal(new RecordingAxisOutput().available, true)
+})
+
+test('guardedOutput: errors are logged and never rethrown, availability passes through', () => {
+  const boom = () => {
+    throw new Error('boom')
+  }
+  const inner = { available: false, set: boom, still: boom, stopAll: boom, release: boom }
+  const logged: unknown[][] = []
+  const out = guardedOutput(inner, (...a) => void logged.push(a))
+  assert.equal(out.available, false)
+  assert.doesNotThrow(() => {
+    out.set('twist', target)
+    out.still('twist')
+    out.stopAll()
+    out.release()
+  })
+  assert.equal(logged.length, 4)
+  assert.ok(logged.every(a => a[1] instanceof Error))
+})
+
+test('guardedOutput: calls reach the inner output with their arguments', () => {
+  const inner = new RecordingAxisOutput()
+  const out = guardedOutput(inner, () => {})
+  out.set('roll', target)
+  out.still('roll')
+  out.stopAll()
+  out.release()
+  assert.deepEqual(inner.calls, [{ op: 'set', axis: 'roll', target }, { op: 'still', axis: 'roll' }, { op: 'stopAll' }, { op: 'release' }])
+  assert.equal(guardedOutput(inner, () => {}).available, true)
 })

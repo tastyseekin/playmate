@@ -89,3 +89,22 @@ export function createAxisOutput(_ctx: PluginContext): AxisOutput {
   // The real implementation arrives with the playhound change that exposes the axes.
   return new NullAxisOutput()
 }
+
+/** A failing host call must never get in the way of stopping: errors are logged and swallowed here, for every call site at once. */
+export function guardedOutput(out: AxisOutput, log: (...a: unknown[]) => void): AxisOutput {
+  const attempt = (what: string, fn: () => void) => {
+    try {
+      fn()
+    }
+    catch (e) {
+      log(`axis output ${what} failed`, e)
+    }
+  }
+  return {
+    available: out.available,
+    set: (axis, t) => attempt('set', () => out.set(axis, t)),
+    still: axis => attempt('still', () => out.still(axis)),
+    stopAll: () => attempt('stopAll', () => out.stopAll()),
+    release: () => attempt('release', () => out.release()),
+  }
+}

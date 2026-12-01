@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
 import type { AxisKey } from '../src/axes.ts'
 import { AXIS_KEYS, DEFAULT_AXIS_LIMITS, defaultAxisStates } from '../src/axes.ts'
+import type { AxisOutput } from '../src/axisOutput.ts'
 import { RecordingAxisOutput } from '../src/axisOutput.ts'
 import { axesBits, systemPrompt } from '../src/prompt.ts'
 import { Playmate } from '../src/session.ts'
@@ -14,9 +15,18 @@ function fakeCtx(player: { playing: boolean, hasScript: boolean, title: string |
   const progress: [string, number][] = []
   const stored = new Map<string, unknown>()
   const noop = () => () => {}
+  const settingsHandlers = new Set<() => void>()
   const ctx: any = {
     manifest: { id: 'playmate', name: 'playmate', version: '0' },
-    settings: { get: () => undefined, all: () => settings, set: () => {}, onChange: noop },
+    settings: {
+      get: () => undefined,
+      all: () => settings,
+      set: () => {},
+      onChange: (fn: () => void) => {
+        settingsHandlers.add(fn)
+        return () => void settingsHandlers.delete(fn)
+      },
+    },
     storage: { get: async (k: string) => stored.get(k), set: async (k: string, v: unknown) => void stored.set(k, v), del: async (k: string) => void stored.delete(k) },
     ui: { settings: () => {}, panel: () => {}, openPanel: () => {}, openSettings: () => {}, style: () => {}, toast: () => {} },
     player: { state: () => ({ ...player, time: 0, duration: 100 }), onChange: noop, script: () => null, frame: () => null },
@@ -32,7 +42,7 @@ function fakeCtx(player: { playing: boolean, hasScript: boolean, title: string |
     asset: () => null,
     log: () => {},
   }
-  return { ctx, sets, unlocked, progress, stored }
+  return { ctx, sets, unlocked, progress, stored, settingsHandlers }
 }
 
 test('movement tags wait while her video plays, and are reported as held for it', () => {
@@ -823,4 +833,190 @@ test('switching her off stops listening to the player', () => {
   assert.equal(listeners, 1)
   pm.dispose()
   assert.equal(listeners, 0)
+})
+
+/** An output whose every call fails, as a host that went away would. */
+function throwingOutput() {
+  const calls: string[] = []
+  const fail = (what: string) => () => {
+    calls.push(what)
+    throw new Error(`${what} failed`)
+  }
+  const out: AxisOutput = { available: true, set: fail('set'), still: fail('still'), stopAll: fail('stopAll'), release: fail('release') }
+  return { out, calls }
+}
+
+/** A running session whose axis output throws on every call, and whose stroke control records its release. */
+function failingSession() {
+  const f = fakeCtx(idle, { extraAxes: true })
+  const logged: unknown[][] = []
+  f.ctx.log = (...a: unknown[]) => void logged.push(a)
+  const control = { active: true, released: false, set: (_t: unknown) => {}, hold: () => {}, release: () => {} }
+  control.release = () => {
+    control.released = true
+  }
+  f.ctx.motion.take = () => control
+  const { out, calls } = throwingOutput()
+  const pm = new Playmate(f.ctx, { tickMs: 1e9, axisOut: out })
+  pm.running = true
+  pm.control = control as any
+  pm.setAxisLimits('twist', { on: true })
+  return { ...f, pm, calls, control, logged }
+}
+
+test('a throwing output does not keep stop, dispose, panic or the safe word from stopping the stroke', () => {
+  const stopped = failingSession()
+  assert.doesNotThrow(() => stopped.pm.stop())
+  assert.equal(stopped.control.released, true)
+  assert.doesNotThrow(() => stopped.pm.dispose())
+
+  const disposed = failingSession()
+  assert.doesNotThrow(() => disposed.pm.dispose())
+  assert.equal(disposed.control.released, true)
+
+  const panicked = failingSession()
+  assert.doesNotThrow(() => panicked.pm.panic())
+  assert.equal(panicked.control.released, true)
+  panicked.pm.dispose()
+
+  const safe = failingSession()
+  const sent: any[] = []
+  safe.control.set = (t: unknown) => void sent.push(t)
+  assert.doesNotThrow(() => safe.pm.send('red'))
+  assert.equal(safe.pm.motion.spm, 0)
+  assert.equal(sent.at(-1).spm, 0)
+  assert.ok(safe.calls.includes('stopAll'))
+  safe.pm.dispose()
+})
+
+test('a throwing output does not break apply, and the failure is logged', () => {
+  const { pm, calls, logged } = failingSession()
+  assert.doesNotThrow(() => pm.apply([axis('twist', { spm: 10 })]))
+  assert.ok(calls.includes('set'))
+  assert.ok(logged.some(a => String(a[0]).includes('set')))
+  pm.dispose()
+})
+
+test('the session passes the availability of its output through', () => {
+  for (const available of [true, false]) {
+    const pm = new Playmate(fakeCtx(idle).ctx, { tickMs: 1e9, axisOut: new RecordingAxisOutput({ available }) })
+    assert.equal(pm.axisOut.available, available)
+    pm.dispose()
+  }
+})
+
+test('a tag for an axis under test replaces the test: nothing stills it when the test would have ended', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { pm, out } = drivenSession(['twist'])
+    pm.testAxis('twist')
+    pm.apply([axis('twist', { spm: 10 })])
+    const before = out.calls.length
+    mock.timers.tick(60_000)
+    assert.equal(out.calls.length, before)
+    assert.equal(out.calls.at(-1)!.op, 'set')
+    assert.equal(out.calls.at(-1)!.target!.spm, 10)
+    assert.equal(out.running.has('twist'), true)
+    pm.dispose()
+  }
+  finally {
+    mock.timers.reset()
+  }
+})
+
+test('canTestAxis is false for each guard and true when none applies', () => {
+  const ok = drivenSession(['twist'])
+  assert.equal(ok.pm.canTestAxis('twist'), true)
+  assert.equal(ok.pm.canTestAxis('roll'), false)
+  ok.pm.dispose()
+
+  const masterOff = drivenSession(['twist'], { extraAxes: false })
+  assert.equal(masterOff.pm.canTestAxis('twist'), false)
+  masterOff.pm.dispose()
+
+  const unavailable = new Playmate(fakeCtx(idle, { extraAxes: true }).ctx, { tickMs: 1e9, axisOut: new RecordingAxisOutput({ available: false }) })
+  unavailable.setAxisLimits('twist', { on: true })
+  assert.equal(unavailable.canTestAxis('twist'), false)
+  unavailable.dispose()
+
+  const panicked = drivenSession(['twist'])
+  panicked.ctx.safety.panicked = () => true
+  assert.equal(panicked.pm.canTestAxis('twist'), false)
+  panicked.pm.dispose()
+
+  const held = drivenSession(['twist'])
+  held.pm.safeHold = true
+  assert.equal(held.pm.canTestAxis('twist'), false)
+  held.pm.dispose()
+
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const edging = drivenSession(['twist'])
+    edging.pm.apply([{ kind: 'edge' }])
+    assert.equal(edging.pm.canTestAxis('twist'), false)
+    mock.timers.tick(edging.pm.settings().edgeSeconds * 1000)
+    assert.equal(edging.pm.canTestAxis('twist'), true)
+    edging.pm.dispose()
+  }
+  finally {
+    mock.timers.reset()
+  }
+
+  const video = drivenSession(['twist'])
+  Object.assign(video.player, { playing: true, hasScript: true, title: 'his.mp4' })
+  assert.equal(video.pm.canTestAxis('twist'), false)
+  video.pm.dispose()
+
+  const pending = drivenSession(['twist'])
+  ;(pending.pm as any).playPending = true
+  assert.equal(pending.pm.canTestAxis('twist'), false)
+  pending.pm.dispose()
+
+  const running = drivenSession(['twist'])
+  running.pm.apply([axis('twist', { spm: 10 })])
+  assert.equal(running.pm.canTestAxis('twist'), false)
+  running.pm.dispose()
+})
+
+test('axisInfo carries canTest per axis', () => {
+  const { pm } = drivenSession(['twist'])
+  const canTest = () => Object.fromEntries(pm.axisInfo().axes.map(a => [a.key, a.canTest]))
+  assert.equal(canTest().twist, true)
+  assert.equal(canTest().roll, false)
+  pm.apply([axis('twist', { spm: 10 })])
+  assert.equal(canTest().twist, false)
+  pm.dispose()
+})
+
+test('a video starting or ending and a panic both announce themselves, so the Test button follows', async () => {
+  const f = fakeCtx(idle, { extraAxes: true })
+  let changed = () => {}
+  f.ctx.player.onChange = (fn: () => void) => {
+    changed = fn
+    return () => {}
+  }
+  const pm = new Playmate(f.ctx, { tickMs: 1e9, axisOut: new RecordingAxisOutput() })
+  let emits = 0
+  pm.onChange(() => void emits++)
+  const settle = () => new Promise(resolve => setImmediate(resolve))
+  changed()
+  await settle()
+  assert.equal(emits, 1)
+  pm.panic()
+  await settle()
+  assert.equal(emits, 2)
+  pm.dispose()
+})
+
+test('switching the master switch off stops the axes at once, without waiting for a tick', () => {
+  const settings: Record<string, unknown> = { extraAxes: true }
+  const { pm, out, settingsHandlers } = drivenSession(['twist'], settings)
+  pm.apply([axis('twist', { spm: 10 })])
+  assert.equal(out.running.has('twist'), true)
+  settings.extraAxes = false
+  for (const fn of settingsHandlers) fn()
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+  assert.equal(settingsHandlers.size, 0)
 })

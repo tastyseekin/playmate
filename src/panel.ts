@@ -953,7 +953,7 @@ function axisCard(key: AxisKey, label: string, pm: Playmate) {
         lo.set(lim.minDepth)
         hi.set(lim.maxDepth)
       }
-      testBtn.disabled = !canTest || !lim.on
+      testBtn.disabled = !canTest
     },
   }
 }
@@ -977,7 +977,7 @@ function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: (
       shown = msgs.join('|')
       notes.replaceChildren(...msgs.map(text => h('div', { class: 'pm-note', text })))
     }
-    info.axes.forEach((a, i) => cards[i].sync(a.limits, info.masterOn && info.available))
+    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest))
   }
   render()
   const off = pm.onChange(render)

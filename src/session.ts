@@ -8,7 +8,7 @@ import type { Limits, Move, MotionState } from './tags'
 import type { MotionControl, PluginContext } from './types'
 import { Speaker } from './audio'
 import { applyAxisMoves, AXIS_DEFS, AXIS_KEYS, defaultAxisConfig, defaultAxisStates, effectiveSpm, sanitizeAxisConfig } from './axes'
-import { createAxisOutput } from './axisOutput'
+import { createAxisOutput, guardedOutput } from './axisOutput'
 import { Awards } from './awards'
 import { expandPattern } from './combos'
 import { Ears } from './ears'
@@ -118,6 +118,7 @@ export class Playmate {
   readonly axisOut: AxisOutput
   private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
   private offPlayer?: () => void
+  private offSettings?: () => void
 
   readonly speaker = new Speaker()
   /** Her achievements in playhound's Stats. */
@@ -141,14 +142,20 @@ export class Playmate {
   private emitQueued = false
 
   constructor(private ctx: PluginContext, opts: { tickMs?: number, axisOut?: AxisOutput } = {}) {
-    this.axisOut = opts.axisOut ?? createAxisOutput(ctx)
+    this.axisOut = guardedOutput(opts.axisOut ?? createAxisOutput(ctx), ctx.log)
     this.awards = new Awards(ctx)
     this.awards.define()
     this.tickTimer = setInterval(() => this.tick(), opts.tickMs ?? 1000)
     // Older playhound builds have no playback API: then she just can't put videos on.
     ctx.playback?.onEnded?.(id => this.onVideoEnded(id))
     // A script that starts playing, by her pick or his own, takes the device from the axes at once.
-    this.offPlayer = ctx.player.onChange?.(() => this.guardAxes())
+    this.offPlayer = ctx.player.onChange?.(() => {
+      this.guardAxes()
+      // The Test button follows the video too.
+      this.emit()
+    })
+    // Switching the master switch off stops the axes now, not at the next tick.
+    this.offSettings = ctx.settings.onChange?.(() => this.guardAxes())
     this.ears = new Ears(
       ctx.net.fetch,
       () => sttConfig(this.settings()),
@@ -619,16 +626,20 @@ export class Playmate {
     return {
       masterOn: this.settings().extraAxes,
       available: this.axisOut.available,
-      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, limits: { ...this.axisConfig[d.key] } })),
+      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
     }
+  }
+
+  /** A test would move this axis: the switches are on and nothing else has the device. Not over her own moves either, the test would overwrite the axis and then still it. */
+  canTestAxis(key: AxisKey): boolean {
+    return !!this.axisConfig[key]?.on && this.axesActive() && !this.ctx.safety.panicked() && !this.safeHold && this.edgeUntil <= Date.now() && !this.scriptBusy() && !this.axisRuns(key)
   }
 
   /** Move only this axis for a few seconds, gently and well inside its own limits, so the user can see what it does. */
   testAxis(key: AxisKey) {
-    const lim = this.axisConfig[key]
-    // Not over her own moves either: the test would overwrite the axis and then still it.
-    if (!lim?.on || !this.axesActive() || this.ctx.safety.panicked() || this.safeHold || this.edgeUntil > Date.now() || this.scriptBusy() || this.axisRuns(key))
+    if (!this.canTestAxis(key))
       return
+    const lim = this.axisConfig[key]
     clearTimeout(this.axisTests.get(key))
     this.axisOut.set(key, { spm: Math.min(10, lim.maxSpm), depth: (lim.minDepth + lim.maxDepth) / 2, pos: 50, shape: 'sine', phase: 0 })
     this.axisTests.set(key, setTimeout(() => this.endAxisTest(key), AXIS_TEST_MS))
@@ -684,6 +695,9 @@ export class Playmate {
       return
     const lim = this.axisConfig[key]
     const st = this.axes[key]
+    // Her tag replaces a running test; its timer must not still the axis later.
+    clearTimeout(this.axisTests.get(key))
+    this.axisTests.delete(key)
     const spm = lim.on ? effectiveSpm(st, this.motion.spm, lim) : 0
     // A state she never gave a depth keeps the default one, which the limits may not allow.
     const depth = clamp(st.depth, lim.minDepth, lim.maxDepth)
@@ -789,6 +803,7 @@ export class Playmate {
       this.stop('Panic: session stopped')
     else
       this.cutAll()
+    this.emit()
   }
 
   /** Barge-in: cut speech and the turn in flight. */
@@ -1248,6 +1263,7 @@ export class Playmate {
 
   dispose() {
     this.offPlayer?.()
+    this.offSettings?.()
     this.stopAxes()
     this.axisOut.release()
     this.ears.dispose()
