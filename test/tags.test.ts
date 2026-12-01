@@ -115,7 +115,17 @@ test('parseTag: extra axes, tolerant like the stroke tags', () => {
 test('parseTag: an extra axis held still, and botched axis tags', () => {
   for (const w of ['still', 'stop', 'off', 'Still'])
     assert.deepEqual(parseTag(`roll ${w}`), [{ kind: 'axis', axis: 'roll', still: true }], w)
-  for (const t of ['twist', 'twist banana', 'twist speed', 'twist 20 30', 'twist depth +10', 'twist stop now'])
+  for (const t of ['twist', 'twist banana', 'twist speed', 'twist 20 30', 'twist depth +10'])
+    assert.equal(parseTag(t), null, t)
+})
+
+test('parseTag: a stop word anywhere in an axis tag means still', () => {
+  for (const t of ['twist 20 stop', 'twist speed 20 still', 'twist stop 20', 'roll speed 20 depth 30 off', 'twist stop now'])
+    assert.deepEqual(parseTag(t), [{ kind: 'axis', axis: t.split(' ')[0], still: true }], t)
+})
+
+test('parseTag: an axis key left without a value is botched', () => {
+  for (const t of ['twist speed', 'twist 20 depth', 'roll speed 20 shape', 'sway pos 30 phase'])
     assert.equal(parseTag(t), null, t)
 })
 
@@ -161,6 +171,21 @@ test('extractTags: an unknown pattern and botched axis tags are dropped, the tex
   assert.deepEqual(ex.moves, [])
   assert.doesNotMatch(ex.speech, /pattern|twist|axes|sway|\[/)
   assert.deepEqual(ex.chips.map(c => c.kind), ['unknown', 'unknown', 'unknown', 'unknown'])
+})
+
+test('extractTags: control words with trailing punctuation are dropped, never spoken', () => {
+  const ex = extractTags('Closer [twist.] now [roll,] and [sway-ish] then [pattern!] [twist speed] [twist 20 stop] ok.')
+  assert.deepEqual(ex.moves, [{ kind: 'axis', axis: 'twist', still: true }])
+  assert.doesNotMatch(ex.speech, /twist|roll|sway|pattern|\[/)
+  assert.doesNotMatch(ex.text, /\[/)
+  assert.deepEqual(ex.chips.map(c => c.kind), ['unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'move'])
+})
+
+test('extractTags: sound tags with punctuation still reach the voice', () => {
+  const ex = extractTags('Oh [sighs.] you [moan...] there [laughs!] mm [смеётся.] yes [breathing heavily,]')
+  assert.deepEqual(ex.moves, [])
+  assert.match(ex.speech, /\[sighs\.\].*\[moan\.\.\.\].*\[laughs!\].*\[смеётся\.\].*\[breathing heavily,\]/)
+  assert.deepEqual(ex.chips.map(c => c.kind), ['sound', 'sound', 'sound', 'sound', 'sound'])
 })
 
 test('extractTags: Russian and English sound tags still pass through next to axis tags', () => {

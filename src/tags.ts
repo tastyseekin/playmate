@@ -144,7 +144,8 @@ type AxisPart = Extract<AxisMove, { kind: 'axis' }>
 function parseAxis(axis: AxisKey, rest: string[]): Move[] | null {
   // "x 0.5" (the glued-number rule splits "x0.5") back into one ratio token
   const toks = rest.join(' ').replace(/\bx (?=\d)/g, 'x').split(' ').filter(Boolean)
-  if (toks.length === 1 && STILL_WORDS.has(toks[0]))
+  // A stop word wins over any value in the same tag: "[twist 20 stop]" must not keep moving.
+  if (toks.some(t => STILL_WORDS.has(t)))
     return [{ kind: 'axis', axis, still: true }]
   const m: AxisPart = { kind: 'axis', axis }
   let key: string | null = null
@@ -163,6 +164,9 @@ function parseAxis(axis: AxisKey, rest: string[]): Move[] | null {
     if (key || i > 0 || !setAxis(m, 'speed', tok))
       return null
   }
+  // a key left without its value is a botched tag, not a half move
+  if (key)
+    return null
   return Object.keys(m).length > 2 ? [m] : null
 }
 
@@ -230,6 +234,7 @@ export const SOUND_TAGS = ['laughing', 'giggling', 'chuckling', 'sigh', 'moaning
 
 /** Words that start a movement or control tag: a tag that starts with one and doesn't parse is a botched move, not a sound. */
 const CONTROL_WORDS = new Set([...Object.keys(HEADS), ...AXIS_KEYS, 'axes', 'skip'])
+const AXIS_WORDS = new Set<string>([...AXIS_KEYS, 'axes', 'pattern'])
 
 /** Every bracketed tag in a piece of text, in order. */
 export const TAG_RE = /\[([^[\]\n]{0,80})\]/g
@@ -269,7 +274,9 @@ export function extractTags(raw: string): Extracted {
     if (!t)
       return ' '
     const first = t.toLowerCase().split(/[\s:=]+/)[0].replace(/\d.*$/, '')
-    if (CONTROL_WORDS.has(first) || /\d/.test(t)) {
+    // The axis words also count with punctuation stuck to them ("[twist.]", "[sway-ish]"); the old stroke words keep their old, exact match.
+    const letters = t.toLowerCase().match(/\p{L}+/u)?.[0] ?? ''
+    if (CONTROL_WORDS.has(first) || AXIS_WORDS.has(letters) || /\d/.test(t)) {
       chips.push({ label: t, kind: 'unknown' })
       return ' '
     }

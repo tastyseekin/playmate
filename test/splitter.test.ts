@@ -100,6 +100,16 @@ test('an unknown pattern is dropped without a sound; sound tags still reach the 
   assert.match(out[1].speech, /\[рычит\]/)
 })
 
+test('a control word with trailing punctuation is never spoken, a punctuated sound tag is', () => {
+  const chunks = ['Come closer [twist.] to me now [sway-ish] and [roll,] stay [pattern!] there [sighs.] ok.']
+  for (const c of [chunks, charByChar(chunks[0])]) {
+    const out = run(c)
+    assert.deepEqual(out.flatMap(s => s.moves), [])
+    assert.doesNotMatch(out.map(s => s.speech).join(' '), /twist|sway|roll|pattern/)
+    assert.match(out.map(s => s.speech).join(' '), /\[sighs\.\]/)
+  }
+})
+
 test('stage directions and emojis are not spoken', () => {
   const out = run(['*leans in* Come closer (softly) 😘 my love, closer.'])
   assert.equal(out[0].speech, 'Come closer my love, closer.')

@@ -61,6 +61,17 @@ test('effectiveSpm: plain speed is limited and rounded to one decimal', () => {
   assert.equal(effectiveSpm({ ...s, ratio: 1 / 3 }, 50, lim), 16.7)
 })
 
+test('effectiveSpm: anything that is not a finite number means still', () => {
+  const ratio = { ...defaultAxisStates().twist, ratio: 0.5 }
+  assert.equal(effectiveSpm(ratio, Number.NaN, lim), 0)
+  assert.equal(effectiveSpm(ratio, Number.POSITIVE_INFINITY, lim), 0)
+  assert.equal(effectiveSpm({ ...ratio, ratio: 0 }, Number.POSITIVE_INFINITY, lim), 0)
+  assert.equal(effectiveSpm({ ...ratio, ratio: Number.NaN }, 40, lim), 0)
+  assert.equal(effectiveSpm({ ...defaultAxisStates().twist, spm: Number.NaN }, 40, lim), 0)
+  assert.equal(effectiveSpm({ ...defaultAxisStates().twist, spm: 20 }, 40, { ...lim, maxSpm: Number.NaN }), 0)
+  assert.equal(effectiveSpm({ ...defaultAxisStates().twist, spm: 20 }, 40, { ...lim, maxSpm: Number.POSITIVE_INFINITY }), 0)
+})
+
 test('stroke speed 0 gives effective speed 0 for a ratio axis', () => {
   assert.equal(effectiveSpm({ ...defaultAxisStates().twist, spm: 40, ratio: 2 }, 0, lim), 0)
 })

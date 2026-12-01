@@ -120,6 +120,9 @@ export function applyAxisMoves(prev: AxisStates, moves: AxisMove[], cfg: AxisCon
 /** The speed an axis actually runs at: a ratio follows the stroke, and the user's limit always wins. */
 export function effectiveSpm(state: AxisState, strokeSpm: number, limits: AxisLimits): number {
   const spm = state.ratio != null ? state.ratio * strokeSpm : state.spm
+  // NaN passes through clamp and is not 0 downstream, so anything unusable means still.
+  if (!finite(spm) || !finite(limits.maxSpm))
+    return 0
   return Math.round(clamp(spm, 0, limits.maxSpm) * 10) / 10
 }
 
