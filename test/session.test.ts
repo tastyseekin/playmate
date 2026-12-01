@@ -811,3 +811,16 @@ test('[stop] followed by a speed tag in one call still stops the axes, and axis 
   assert.deepEqual(pm.axes, defaultAxisStates())
   pm.dispose()
 })
+
+test('switching her off stops listening to the player', () => {
+  const { ctx } = fakeCtx({ playing: false, hasScript: false, title: null })
+  let listeners = 0
+  ctx.player.onChange = () => {
+    listeners++
+    return () => void listeners--
+  }
+  const pm = new Playmate(ctx, { tickMs: 1e9 })
+  assert.equal(listeners, 1)
+  pm.dispose()
+  assert.equal(listeners, 0)
+})

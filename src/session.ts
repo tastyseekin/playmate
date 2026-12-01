@@ -117,6 +117,7 @@ export class Playmate {
   axes: AxisStates = defaultAxisStates()
   readonly axisOut: AxisOutput
   private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
+  private offPlayer?: () => void
 
   readonly speaker = new Speaker()
   /** Her achievements in playhound's Stats. */
@@ -147,7 +148,7 @@ export class Playmate {
     // Older playhound builds have no playback API: then she just can't put videos on.
     ctx.playback?.onEnded?.(id => this.onVideoEnded(id))
     // A script that starts playing, by her pick or his own, takes the device from the axes at once.
-    ctx.player.onChange?.(() => this.guardAxes())
+    this.offPlayer = ctx.player.onChange?.(() => this.guardAxes())
     this.ears = new Ears(
       ctx.net.fetch,
       () => sttConfig(this.settings()),
@@ -1246,6 +1247,7 @@ export class Playmate {
   }
 
   dispose() {
+    this.offPlayer?.()
     this.stopAxes()
     this.axisOut.release()
     this.ears.dispose()
