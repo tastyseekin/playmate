@@ -102,3 +102,14 @@ test('starting a session earns First date', () => {
   assert.ok(unlocked.includes('first-session'))
   pm.dispose()
 })
+
+test('a character\'s own language wins over the Settings one, and blank falls back to it', () => {
+  const { ctx } = fakeCtx({ playing: false, hasScript: false, title: null }, { character: 'ani-en', language: 'fr' })
+  const pm = new Playmate(ctx, { tickMs: 1e9 })
+  pm.updateChar('ani-en', { language: 'de' })
+  assert.equal(pm.language(), 'de')
+  assert.match(pm.system(), /Always reply in German/)
+  pm.updateChar('ani-en', { language: '' })
+  assert.equal(pm.language(), 'fr')
+  pm.dispose()
+})
