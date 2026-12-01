@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
-import { AXIS_KEYS, DEFAULT_AXIS_LIMITS } from '../src/axes.ts'
+import type { AxisKey } from '../src/axes.ts'
+import { AXIS_KEYS, DEFAULT_AXIS_LIMITS, defaultAxisStates } from '../src/axes.ts'
 import { RecordingAxisOutput } from '../src/axisOutput.ts'
+import { axesBits, systemPrompt } from '../src/prompt.ts'
 import { Playmate } from '../src/session.ts'
+import { extractTags } from '../src/tags.ts'
 
 /** Just enough of playhound for the session's bookkeeping. */
 function fakeCtx(player: { playing: boolean, hasScript: boolean, title: string | null, audible?: boolean | null }, settings: Record<string, unknown> = {}) {
@@ -364,4 +367,339 @@ test('without a playhound axis API the extra axes stay inert', () => {
   assert.equal(pm.axesActive(), false)
   pm.testAxis('twist')
   pm.dispose()
+})
+
+/** A session that holds the stroke, with these axes on (up to 30/min, swing 10-50%) and the output cleared. */
+function drivenSession(on: AxisKey[] = ['twist', 'roll'], settings: Record<string, unknown> = { extraAxes: true }, player = { ...idle }) {
+  const f = fakeCtx(player, settings)
+  const out = new RecordingAxisOutput()
+  const pm = new Playmate(f.ctx, { tickMs: 1e9, axisOut: out })
+  pm.control = f.ctx.motion.take()
+  for (const k of on)
+    pm.setAxisLimits(k, { on: true })
+  out.calls.length = 0
+  return { ...f, pm, out, player }
+}
+
+const axis = (key: AxisKey, rest: Record<string, unknown> = {}) => ({ kind: 'axis', axis: key, ...rest }) as any
+const sets = (out: RecordingAxisOutput) => out.calls.filter(c => c.op === 'set')
+
+test('with the master switch off, axis tags change nothing', () => {
+  const { pm, out } = drivenSession(['twist'], { extraAxes: false })
+  pm.apply([axis('twist', { spm: 20 }), { kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(out.calls, [])
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('an axis that is off is ignored, the ones that are on are not', () => {
+  const { pm, out } = drivenSession(['twist'])
+  pm.apply([axis('roll', { spm: 20 }), axis('twist', { spm: 10 })])
+  assert.deepEqual(sets(out).map(c => c.axis), ['twist'])
+  assert.deepEqual(pm.axes.roll, defaultAxisStates().roll)
+  pm.dispose()
+})
+
+test('an over-limit axis speed is clamped on its way out', () => {
+  const { pm, out } = drivenSession(['twist'])
+  pm.setAxisLimits('twist', { maxSpm: 20 })
+  out.calls.length = 0
+  pm.apply([axis('twist', { spm: 500 })])
+  assert.equal(sets(out).at(-1)!.target!.spm, 20)
+  pm.dispose()
+})
+
+test('an over-limit axis depth is clamped on its way out, and so is a depth she never set', () => {
+  const { pm, out } = drivenSession(['twist', 'roll'])
+  pm.setAxisLimits('twist', { minDepth: 10, maxDepth: 40 })
+  pm.setAxisLimits('roll', { minDepth: 5, maxDepth: 20 })
+  out.calls.length = 0
+  pm.apply([axis('twist', { spm: 10, depth: 90 })])
+  assert.equal(sets(out).at(-1)!.target!.depth, 40)
+  pm.apply([axis('twist', { depth: 1 })])
+  assert.equal(sets(out).at(-1)!.target!.depth, 10)
+  // The default swing (30%) is above this axis's limit.
+  pm.apply([axis('roll', { spm: 10 })])
+  const t = sets(out).at(-1)!.target!
+  assert.equal(t.depth, 20)
+  assert.ok(t.pos - t.depth / 2 >= 0 && t.pos + t.depth / 2 <= 100)
+  pm.dispose()
+})
+
+test('a ratio axis runs at the ratio times the stroke speed and follows a change of it', () => {
+  const { pm, out } = drivenSession(['roll'])
+  pm.apply([{ kind: 'speed', value: 40 }, axis('roll', { ratio: 0.5 })])
+  assert.equal(sets(out).at(-1)!.target!.spm, 20)
+  pm.apply([{ kind: 'speed', value: 50 }])
+  assert.deepEqual([sets(out).at(-1)!.axis, sets(out).at(-1)!.target!.spm], ['roll', 25])
+  // The user's limit still wins over the ratio.
+  pm.apply([{ kind: 'speed', value: 120 }])
+  assert.equal(sets(out).at(-1)!.target!.spm, 30)
+  pm.dispose()
+})
+
+test('a stroke speed of 0 stills the ratio axes, and a later speed brings them back', () => {
+  const { pm, out } = drivenSession(['roll', 'twist'])
+  pm.apply([{ kind: 'speed', value: 40 }, axis('roll', { ratio: 1 }), axis('twist', { spm: 12 })])
+  pm.apply([{ kind: 'speed', value: 0 }])
+  assert.deepEqual(out.calls.at(-1), { op: 'still', axis: 'roll' })
+  // An absolute axis keeps its own speed.
+  assert.equal(out.running.has('twist'), true)
+  pm.apply([{ kind: 'speed', value: 30 }])
+  assert.equal(sets(out).at(-1)!.target!.spm, 30)
+  pm.dispose()
+})
+
+test('[stop] stops all axes and forgets what they were doing', () => {
+  const { pm, out } = drivenSession()
+  pm.apply([axis('twist', { spm: 10 }), axis('roll', { spm: 8 })])
+  pm.apply([{ kind: 'stop' }])
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('a stop wins over axis tags in the same call', () => {
+  const { pm, out } = drivenSession()
+  pm.apply([{ kind: 'stop' }, axis('twist', { spm: 10 })])
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('the safe word stops all axes, and axis tags are ignored until the user talks again', () => {
+  const { pm, out } = drivenSession()
+  pm.start()
+  pm.apply([axis('twist', { spm: 10 })])
+  assert.equal(out.running.has('twist'), true)
+  pm.send('red')
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  out.calls.length = 0
+  pm.apply([axis('twist', { spm: 10 })])
+  assert.deepEqual(out.calls, [])
+  pm.dispose()
+})
+
+test('panic stops all axes, running session or not', () => {
+  const { pm, out } = drivenSession()
+  pm.apply([axis('twist', { spm: 10 })])
+  pm.panic()
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.start()
+  pm.apply([axis('roll', { spm: 10 })])
+  out.calls.length = 0
+  pm.panic()
+  assert.equal(out.calls.some(c => c.op === 'stopAll'), true)
+  assert.equal(out.running.size, 0)
+  pm.dispose()
+})
+
+test('the end of the session stops all axes', () => {
+  const { pm, out } = drivenSession()
+  pm.start()
+  pm.apply([axis('twist', { spm: 10 })])
+  pm.stop('The session is over')
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('a lost device or the master switch turned off stops the axes at the next tick', () => {
+  const lost = drivenSession()
+  lost.pm.start()
+  lost.pm.apply([axis('twist', { spm: 10 })])
+  ;(lost.pm.control as any).active = false
+  ;(lost.pm as any).tick()
+  assert.equal(lost.out.running.size, 0)
+  assert.deepEqual(lost.pm.axes, defaultAxisStates())
+  lost.pm.dispose()
+
+  const settings: Record<string, unknown> = { extraAxes: true }
+  const off = drivenSession(['twist'], settings)
+  off.pm.apply([axis('twist', { spm: 10 })])
+  settings.extraAxes = false
+  ;(off.pm as any).tick()
+  assert.equal(off.out.running.size, 0)
+  off.pm.dispose()
+})
+
+test('without control of the stroke axis tags go nowhere', () => {
+  const { pm, out } = drivenSession(['twist'])
+  ;(pm.control as any).active = false
+  assert.equal(pm.apply([axis('twist', { spm: 10 })]), 'lost')
+  assert.deepEqual(out.calls, [])
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('[edge] stops the axes, keeps what they did, and they resume when the hold ends', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { pm, out } = drivenSession(['twist', 'roll'])
+    const holdMs = pm.settings().edgeSeconds * 1000
+    pm.apply([{ kind: 'speed', value: 40 }, axis('twist', { spm: 10 }), axis('roll', { ratio: 0.5 })])
+    out.calls.length = 0
+    pm.apply([{ kind: 'edge' }])
+    assert.deepEqual(out.calls, [{ op: 'stopAll' }])
+    assert.equal(pm.axes.twist.spm, 10)
+    // A tag that comes during the hold waits for its end.
+    pm.apply([axis('twist', { spm: 12 })])
+    assert.equal(out.running.size, 0)
+    mock.timers.tick(holdMs - 1)
+    assert.equal(out.running.size, 0)
+    mock.timers.tick(1)
+    assert.deepEqual([...out.running].sort(), ['roll', 'twist'])
+    assert.deepEqual(sets(out).map(c => [c.axis, c.target!.spm]).sort(), [['roll', 20], ['twist', 12]])
+    pm.dispose()
+  }
+  finally {
+    mock.timers.reset()
+  }
+})
+
+test('a movement tag that ends an edge hold early brings the axes back with the stroke', () => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const { pm, out } = drivenSession(['twist', 'roll'])
+    pm.apply([{ kind: 'speed', value: 40 }, axis('twist', { spm: 10 }), axis('roll', { ratio: 0.5 })])
+    pm.apply([{ kind: 'edge' }])
+    out.calls.length = 0
+    pm.apply([{ kind: 'speed', value: 20 }])
+    assert.deepEqual([...out.running].sort(), ['roll', 'twist'])
+    assert.equal(sets(out).find(c => c.axis === 'roll')!.target!.spm, 10)
+    pm.dispose()
+  }
+  finally {
+    mock.timers.reset()
+  }
+})
+
+test('while a scripted video plays axis tags are ignored, and one that starts stills the running axes', () => {
+  const player = { ...idle }
+  const f = fakeCtx(player, { extraAxes: true })
+  let changed = () => {}
+  f.ctx.player.onChange = (fn: () => void) => {
+    changed = fn
+    return () => {}
+  }
+  const out = new RecordingAxisOutput()
+  const pm = new Playmate(f.ctx, { tickMs: 1e9, axisOut: out })
+  pm.control = f.ctx.motion.take()
+  pm.setAxisLimits('twist', { on: true })
+  pm.apply([axis('twist', { spm: 10 })])
+  assert.equal(out.running.has('twist'), true)
+  Object.assign(player, { playing: true, hasScript: true, title: 'his.mp4' })
+  changed()
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  out.calls.length = 0
+  assert.equal(pm.apply([axis('twist', { spm: 10 }), { kind: 'pattern', name: 'circle' }]), 'video')
+  assert.deepEqual(out.calls, [])
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('a video starting between two ticks also stops the axes at the tick', () => {
+  const { pm, out, player } = drivenSession(['twist'])
+  pm.apply([axis('twist', { spm: 10 })])
+  Object.assign(player, { playing: true, hasScript: true, title: 'his.mp4' })
+  ;(pm as any).tick()
+  assert.equal(out.running.size, 0)
+  pm.dispose()
+})
+
+test('her own [play] stills the axes before the video starts', () => {
+  const { pm, out } = drivenSession(['twist'])
+  ;(pm as any).libraryList = [{ id: 'a.mp4', title: 'a', path: 'a.mp4', playlists: [], hasScript: true, plays: 0, finishes: 0, starred: false, durationS: 600, intensity: null }]
+  pm.apply([axis('twist', { spm: 10 })])
+  pm.apply([{ kind: 'play', query: 'a' }, axis('twist', { spm: 20 })])
+  assert.equal(out.calls.at(-1)!.op, 'stopAll')
+  assert.equal(out.running.size, 0)
+  assert.deepEqual(pm.axes, defaultAxisStates())
+  pm.dispose()
+})
+
+test('[pattern circle] moves exactly the axes that are on, within their limits', () => {
+  const { pm, out } = drivenSession(['roll', 'pitch', 'twist'])
+  pm.setAxisLimits('roll', { maxSpm: 8, minDepth: 5, maxDepth: 20 })
+  out.calls.length = 0
+  pm.apply([{ kind: 'speed', value: 40 }, { kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(sets(out).map(c => c.axis).sort(), ['pitch', 'roll'])
+  const roll = sets(out).find(c => c.axis === 'roll')!.target!
+  const pitch = sets(out).find(c => c.axis === 'pitch')!.target!
+  assert.deepEqual([roll.spm, roll.depth], [8, 20])
+  assert.deepEqual([pitch.spm, pitch.depth], [20, 35])
+  assert.equal(pm.axes.twist.spm, 0)
+  pm.dispose()
+})
+
+test('a pattern with none of its axes on moves nothing', () => {
+  const { pm, out } = drivenSession(['twist'])
+  pm.apply([{ kind: 'speed', value: 40 }, { kind: 'pattern', name: 'circle' }])
+  assert.deepEqual(sets(out), [])
+  pm.dispose()
+})
+
+test('[pattern off] and [axes off] still every axis that is on', () => {
+  for (const tag of ['[pattern off]', '[axes off]']) {
+    const { pm, out } = drivenSession(['roll', 'pitch'])
+    pm.apply([{ kind: 'speed', value: 40 }, { kind: 'pattern', name: 'circle' }])
+    assert.equal(out.running.size, 2)
+    pm.apply(extractTags(tag).moves)
+    assert.equal(out.running.size, 0, tag)
+    assert.equal(pm.axes.roll.spm, 0, tag)
+    assert.equal(pm.axes.roll.ratio, null, tag)
+    pm.dispose()
+  }
+})
+
+test('parsed axis tags reach the output, and the stroke is the same with or without them', () => {
+  const reply = '[speed 40 depth 60] [twist speed 12 depth 30]'
+  const withAxes = drivenSession(['twist'])
+  withAxes.pm.apply(extractTags(reply).moves)
+  assert.deepEqual(sets(withAxes.out).map(c => [c.axis, c.target!.spm, c.target!.depth]), [['twist', 12, 30]])
+  const without = drivenSession(['twist'], { extraAxes: false })
+  without.pm.apply(extractTags(reply).moves)
+  assert.deepEqual(withAxes.pm.motion, without.pm.motion)
+  assert.deepEqual(withAxes.sets, without.sets)
+  assert.equal(withAxes.pm.motion.spm, 40)
+  withAxes.pm.dispose()
+  without.pm.dispose()
+})
+
+test('the prompt gains the axes layer only while axes are active, and is otherwise as it was', () => {
+  const plain = (pm: Playmate) => {
+    const s = pm.settings()
+    return systemPrompt(pm.mainPrompt(), pm.character(), { language: pm.language(), limits: pm.limits(), edgeSeconds: s.edgeSeconds, safeWord: s.safeWord.trim() || 'red' }, '', false)
+  }
+  const off = drivenSession(['twist'], { extraAxes: false })
+  assert.equal(off.pm.system(), plain(off.pm))
+  const none = drivenSession([])
+  assert.equal(none.pm.system(), plain(none.pm))
+  const unavailable = new Playmate(fakeCtx(idle, { extraAxes: true }).ctx, { tickMs: 1e9, axisOut: new RecordingAxisOutput({ available: false }) })
+  unavailable.setAxisLimits('twist', { on: true })
+  assert.equal(unavailable.system(), plain(unavailable))
+  const on = drivenSession(['twist'])
+  assert.ok(on.pm.system().startsWith(plain(on.pm)))
+  assert.match(on.pm.system(), /Extra axes \(besides the stroke\)[^]*twist/)
+  for (const pm of [off.pm, none.pm, unavailable, on.pm])
+    pm.dispose()
+})
+
+test('the status line names the axes only while axes are active', () => {
+  const on = drivenSession(['twist', 'roll'])
+  on.pm.apply([{ kind: 'speed', value: 40 }, axis('twist', { spm: 12 })])
+  assert.equal(on.pm.status().axes, axesBits(on.pm.axes, on.pm.axisConfig, 40))
+  assert.equal(on.pm.status().axes, 'twist 12/min 30%, roll still')
+  const off = drivenSession(['twist'], { extraAxes: false })
+  assert.equal('axes' in off.pm.status(), false)
+  on.pm.dispose()
+  off.pm.dispose()
 })
