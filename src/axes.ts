@@ -1,5 +1,8 @@
 import type { Shape } from './tags'
 
+// A leaf module: tags.ts imports values from here, so nothing here may import values back.
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
 /**
  * The extra axes she can move besides the stroke (L0), by name.
  * Shared types and defaults: the pure logic lives next to them as it is added
@@ -74,3 +77,67 @@ export type PatternName = typeof PATTERNS[number]
 export type AxisMove
   = | { kind: 'axis', axis: AxisKey, still?: boolean, spm?: number, ratio?: number, depth?: number, pos?: number, shape?: Shape, phase?: number }
     | { kind: 'pattern', name: PatternName | 'off' }
+
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+/** The axes' states after her moves, held to what the user allows per axis. Does not mutate `prev`. */
+export function applyAxisMoves(prev: AxisStates, moves: AxisMove[], cfg: AxisConfig): { states: AxisStates, changed: AxisKey[] } {
+  const states = { ...prev }
+  for (const m of moves) {
+    if (m.kind !== 'axis' || cfg[m.axis]?.on !== true)
+      continue
+    const lim = cfg[m.axis]
+    const s = { ...states[m.axis] }
+    if (m.still) {
+      s.spm = 0
+      s.ratio = null
+    }
+    else {
+      if (finite(m.spm)) {
+        s.spm = clamp(m.spm, 0, lim.maxSpm)
+        s.ratio = null
+      }
+      if (finite(m.ratio))
+        s.ratio = clamp(m.ratio, 0, 4)
+    }
+    if (finite(m.depth))
+      s.depth = clamp(m.depth, lim.minDepth, lim.maxDepth)
+    if (finite(m.pos))
+      s.pos = clamp(m.pos, 0, 100)
+    if (m.shape)
+      s.shape = m.shape
+    if (finite(m.phase))
+      s.phase = ((m.phase % 100) + 100) % 100
+    // The swing must not run past either end, also when only the depth changed.
+    if (finite(m.depth) || finite(m.pos))
+      s.pos = clamp(s.pos, s.depth / 2, 100 - s.depth / 2)
+    states[m.axis] = s
+  }
+  const changed = AXIS_KEYS.filter(k => (Object.keys(states[k]) as (keyof AxisState)[]).some(f => states[k][f] !== prev[k][f]))
+  return { states, changed }
+}
+
+/** The speed an axis actually runs at: a ratio follows the stroke, and the user's limit always wins. */
+export function effectiveSpm(state: AxisState, strokeSpm: number, limits: AxisLimits): number {
+  const spm = state.ratio != null ? state.ratio * strokeSpm : state.spm
+  return Math.round(clamp(spm, 0, limits.maxSpm) * 10) / 10
+}
+
+/** Settings come from storage and may hold anything: keep what is valid, default the rest. */
+export function sanitizeAxisConfig(raw: unknown): AxisConfig {
+  const out = defaultAxisConfig()
+  if (typeof raw !== 'object' || raw === null)
+    return out
+  const num = (v: unknown, hi: number, def: number) => finite(v) ? clamp(v, 0, hi) : def
+  for (const k of AXIS_KEYS) {
+    const r = (raw as Record<string, unknown>)[k]
+    if (typeof r !== 'object' || r === null)
+      continue
+    const l = r as Record<string, unknown>
+    const d = DEFAULT_AXIS_LIMITS
+    const a = num(l.minDepth, 100, d.minDepth)
+    const b = num(l.maxDepth, 100, d.maxDepth)
+    out[k] = { on: l.on === true, maxSpm: num(l.maxSpm, 200, d.maxSpm), minDepth: Math.min(a, b), maxDepth: Math.max(a, b) }
+  }
+  return out
+}
