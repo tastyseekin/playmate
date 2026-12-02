@@ -796,6 +796,8 @@ function promptsView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat
     x.addEventListener('blur', () => save.flush())
   }
   langIn.addEventListener('change', () => {
+    // flush() alone does nothing when no save is pending, and fill() would put the old value back.
+    save()
     save.flush()
     fill()
   })
