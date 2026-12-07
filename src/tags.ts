@@ -9,10 +9,18 @@
  *   [stop]              hold still
  *   [edge]              a sudden stop, then a hold; the speed comes back by itself
  *   [end]               end the session after this reply
+ *   [twist 20]          an extra axis (twist|roll|pitch|surge|sway): speed in cycles per minute, or
+ *   [roll speed x0.5 depth 30 pos mid shape ease phase 25]
+ *                       speed xN / Nx = N times the stroke's, depth %, pos, shape, phase % of a cycle
+ *   [twist still]       one extra axis holds still (also stop|off)
+ *   [pattern circle]    a named combination of axes (see PATTERNS), or off; [axes off] stops them all
  *
  * Parsing is tolerant: case, extra spaces, ':' or '=', a '%' sign, commas,
  * and several pairs in one tag ([speed 60 depth 70]) all work.
  */
+
+import type { AxisKey, AxisMove } from './axes'
+import { AXIS_KEYS, PATTERNS } from './axes'
 
 export type Shape = 'sine' | 'ease' | 'pulse' | 'saw' | 'sharp'
 
@@ -26,6 +34,7 @@ export type Move
     | { kind: 'end' }
     | { kind: 'more', minutes: number }
     | { kind: 'play', query: string }
+    | AxisMove
 
 export const EMOTIONS = ['neutral', 'angry', 'sad', 'excited'] as const
 export const EMOTION_ALIASES: Record<string, string> = { happy: 'excited', joy: 'excited', mad: 'angry', annoyed: 'angry', calm: 'neutral' }
@@ -73,6 +82,19 @@ export function parseTag(inner: string): Move[] | null {
   if (!norm)
     return null
   const tokens = norm.split(' ')
+  // Before HEADS: 'pattern' is also a shape word there.
+  const axis = AXIS_KEYS.find(k => k === tokens[0])
+  if (axis)
+    return parseAxis(axis, tokens.slice(1))
+  if (tokens[0] === 'axes')
+    return tokens.length === 2 && STILL_WORDS.has(tokens[1]) ? [{ kind: 'pattern', name: 'off' }] : null
+  if (tokens[0] === 'pattern') {
+    // "figure 8" and "figure-8" were split by the glued-number rule above
+    const joined = tokens.slice(1).join('').replace(/[^a-z\d]/g, '')
+    const name = [...PATTERNS, 'off' as const].find(n => n === joined)
+    if (name)
+      return [{ kind: 'pattern', name }]
+  }
   const head = HEADS[tokens[0]]
   if (!head)
     return null
@@ -115,6 +137,63 @@ export function parseTag(inner: string): Move[] | null {
   return out.length ? out : null
 }
 
+const STILL_WORDS = new Set(['still', 'stop', 'off'])
+type AxisPart = Extract<AxisMove, { kind: 'axis' }>
+
+/** [twist 20], [roll speed x0.5 depth 30 phase 25], [sway still]: the words after the axis name. */
+function parseAxis(axis: AxisKey, rest: string[]): Move[] | null {
+  // "x 0.5" (the glued-number rule splits "x0.5") back into one ratio token
+  const toks = rest.join(' ').replace(/\bx (?=\d)/g, 'x').split(' ').filter(Boolean)
+  // A stop word wins over any value in the same tag: "[twist 20 stop]" must not keep moving.
+  if (toks.some(t => STILL_WORDS.has(t)))
+    return [{ kind: 'axis', axis, still: true }]
+  const m: AxisPart = { kind: 'axis', axis }
+  let key: string | null = null
+  for (let i = 0; i < toks.length; i++) {
+    const tok = toks[i]
+    if (key && setAxis(m, key, tok)) {
+      key = null
+      continue
+    }
+    const named = tok === 'phase' ? tok : HEADS[tok]
+    if (named) {
+      key = named
+      continue
+    }
+    // a lone number right after the axis name is its speed
+    if (key || i > 0 || !setAxis(m, 'speed', tok))
+      return null
+  }
+  // a key left without its value is a botched tag, not a half move
+  if (key)
+    return null
+  return Object.keys(m).length > 2 ? [m] : null
+}
+
+function setAxis(m: AxisPart, key: string, tok: string): boolean {
+  if (/^[+-]/.test(tok))
+    return false
+  const ratio = key === 'speed' && /^(?:x(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)x)$/.exec(tok)
+  if (ratio) {
+    m.ratio = Number(ratio[1] ?? ratio[2])
+    return true
+  }
+  if (key === 'speed' || key === 'phase') {
+    if (!NUM_RE.test(tok))
+      return false
+    m[key === 'speed' ? 'spm' : 'phase'] = Number(tok)
+    return true
+  }
+  const v = valueOf(key, tok)
+  if (v?.kind === 'depth' || v?.kind === 'pos')
+    m[v.kind] = v.value
+  else if (v?.kind === 'shape')
+    m.shape = v.value
+  else
+    return false
+  return true
+}
+
 function valueOf(key: string, tok: string): Move | null {
   const isNum = NUM_RE.test(tok)
   const n = Number(tok)
@@ -154,7 +233,8 @@ function valueOf(key: string, tok: string): Move | null {
 export const SOUND_TAGS = ['laughing', 'giggling', 'chuckling', 'sigh', 'moaning', 'panting', 'gasping', 'whispering', 'breathing heavily']
 
 /** Words that start a movement or control tag: a tag that starts with one and doesn't parse is a botched move, not a sound. */
-const CONTROL_WORDS = new Set([...Object.keys(HEADS), 'skip'])
+const CONTROL_WORDS = new Set([...Object.keys(HEADS), ...AXIS_KEYS, 'axes', 'skip'])
+const AXIS_WORDS = new Set<string>([...AXIS_KEYS, 'axes', 'pattern'])
 
 /** Every bracketed tag in a piece of text, in order. */
 export const TAG_RE = /\[([^[\]\n]{0,80})\]/g
@@ -194,7 +274,9 @@ export function extractTags(raw: string): Extracted {
     if (!t)
       return ' '
     const first = t.toLowerCase().split(/[\s:=]+/)[0].replace(/\d.*$/, '')
-    if (CONTROL_WORDS.has(first) || /\d/.test(t)) {
+    // The axis words also count with punctuation stuck to them ("[twist.]", "[sway-ish]"); the old stroke words keep their old, exact match.
+    const letters = t.toLowerCase().match(/\p{L}+/u)?.[0] ?? ''
+    if (CONTROL_WORDS.has(first) || AXIS_WORDS.has(letters) || /\d/.test(t)) {
       chips.push({ label: t, kind: 'unknown' })
       return ' '
     }

@@ -1,6 +1,11 @@
+import type { AxisKey, AxisLimits, DeviceModel } from './axes'
+import type { Emu } from './emulator'
 import type { FishVoice } from './fish'
 import type { LogEntry, Playmate } from './session'
 import type { PluginContext } from './types'
+import { AXIS_KEYS, axisOnModel, DEVICE_MODELS } from './axes'
+import { PREVIEW_CENTRE, previewPose, previewSummary } from './axesPreview'
+import { openEmulator, previewTcode } from './emulator'
 import { parseVoiceId, searchVoices, voiceInfo } from './fish'
 import { DEFAULT_MAIN, languageName } from './prompt'
 import { scope } from './scope'
@@ -64,14 +69,20 @@ export function mountPanel(el: HTMLElement, pm: Playmate, ctx: PluginContext): (
   const cleanups: (() => void)[] = []
   const root = h('div', { class: 'pm' })
   el.append(root)
-  let view: 'chat' | 'prompts' = 'chat'
+  let view: 'chat' | 'prompts' | 'axes' = 'chat'
   let teardownView: (() => void) | null = null
 
-  function show(v: 'chat' | 'prompts') {
+  function show(v: 'chat' | 'prompts' | 'axes') {
     teardownView?.()
     root.replaceChildren()
     view = v
-    teardownView = v === 'chat' ? chatView(root, pm, ctx, () => show('prompts')) : promptsView(root, pm, ctx, () => show('chat'))
+    const toChat = () => show('chat')
+    if (v === 'prompts')
+      teardownView = promptsView(root, pm, ctx, toChat)
+    else if (v === 'axes')
+      teardownView = axesView(root, pm, ctx, toChat)
+    else
+      teardownView = chatView(root, pm, ctx, () => show('prompts'), () => show('axes'))
   }
   show(view)
   cleanups.push(() => teardownView?.())
@@ -276,7 +287,7 @@ function sfxEl(label: string): HTMLElement {
   return el
 }
 
-function chatView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toPrompts: () => void): () => void {
+function chatView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toPrompts: () => void, toAxes: () => void): () => void {
   const startBtn = h('button', { class: 'pm-btn pm-primary', type: 'button' })
   const retakeBtn = h('button', { class: 'pm-btn', type: 'button', text: 'Take back', title: 'Something else took the stroke generator; take it back' })
   const charSel = h('select', { 'class': 'pm-sel pm-grow', 'aria-label': 'Character' })
@@ -323,6 +334,7 @@ function chatView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toPrompts
   /** What push-to-talk is doing, or why it can't, above the text box. */
   const earsLine = h('div', { class: 'pm-ears' })
   const promptsLink = h('button', { class: 'pm-link', type: 'button', text: 'Prompts' })
+  const axesLink = h('button', { class: 'pm-link', type: 'button', text: 'Axes' })
   const settingsLink = h('button', { class: 'pm-link', type: 'button', text: 'Settings' })
   const clearLink = h('button', { class: 'pm-link', type: 'button', text: 'Clear log' })
   const saveAudio = h('button', { class: 'pm-link', type: 'button', text: 'Save audio', title: 'The last two minutes of her voice exactly as Fish sent it, as a WAV file' })
@@ -334,7 +346,7 @@ function chatView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toPrompts
     log,
     earsLine,
     h('div', { class: 'pm-row' }, input, camBtn, micBtn, sendBtn),
-    h('div', { class: 'pm-row pm-foot' }, promptsLink, settingsLink, h('span', { class: 'pm-grow' }), saveAudio, clearLink),
+    h('div', { class: 'pm-row pm-foot' }, promptsLink, axesLink, settingsLink, h('span', { class: 'pm-grow' }), saveAudio, clearLink),
   )
   root.append(wrap)
 
@@ -343,6 +355,7 @@ function chatView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toPrompts
   leadBox.addEventListener('change', () => pm.setLead(leadBox.checked))
   charSel.addEventListener('change', () => pm.selectChar(charSel.value))
   promptsLink.addEventListener('click', toPrompts)
+  axesLink.addEventListener('click', toAxes)
   settingsLink.addEventListener('click', () => ctx.ui.openSettings())
   clearLink.addEventListener('click', () => pm.clearLog())
   saveAudio.addEventListener('click', () => {
@@ -870,5 +883,333 @@ function promptsView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat
   return () => {
     saveMain.flush()
     save.flush()
+  }
+}
+
+// ─── Axes ───────────────────────────────────────────────────────────────────
+
+/** One axis: its switch, its three limits and a test. The controls are built once and only updated, so focus stays where it is. */
+function axisCard(key: AxisKey, label: string, pm: Playmate) {
+  let patch: Partial<AxisLimits> = {}
+  const save = debounce(() => {
+    const p = patch
+    patch = {}
+    pm.setAxisLimits(key, p)
+  }, 300)
+
+  const name = (what: string) => `${label}: ${what}`
+  const onBox = h('input', { 'type': 'checkbox', 'aria-label': name('on') })
+  const testBtn = h('button', { 'class': 'pm-btn pm-sm', 'type': 'button', 'text': 'Test', 'aria-label': name('test') })
+
+  const slider = (what: string, field: 'maxSpm' | 'minDepth' | 'maxDepth', max: number, unit: string, spoken: string) => {
+    const input = h('input', { 'class': 'pm-range', 'type': 'range', 'min': 0, max, 'step': 5, 'aria-label': name(what.toLowerCase()) })
+    const val = h('b', { 'aria-hidden': 'true' })
+    const set = (v: number) => {
+      input.value = String(v)
+      val.textContent = `${input.value}${unit}`
+      input.setAttribute('aria-valuetext', `${input.value}${spoken}`)
+    }
+    const row = h('label', { class: 'pm-field pm-ax-row' }, h('span', { text: what }), input, val)
+    return { field, input, set, row }
+  }
+  const speed = slider('Fastest speed', 'maxSpm', 200, '/min', ' cycles per minute')
+  const lo = slider('Smallest range', 'minDepth', 100, '%', ' percent')
+  const hi = slider('Largest range', 'maxDepth', 100, '%', ' percent')
+
+  for (const s of [speed, lo, hi]) {
+    s.input.addEventListener('input', () => {
+      const v = Number(s.input.value)
+      s.set(v)
+      patch[s.field] = v
+      // The session keeps smallest below largest too; the other slider gives way here so both show it at once.
+      if (s === lo && v > Number(hi.input.value)) {
+        hi.set(v)
+        patch.maxDepth = v
+      }
+      else if (s === hi && v < Number(lo.input.value)) {
+        lo.set(v)
+        patch.minDepth = v
+      }
+      save()
+    })
+    s.input.addEventListener('change', () => save.flush())
+    s.input.addEventListener('blur', () => save.flush())
+  }
+  onBox.addEventListener('change', () => pm.setAxisLimits(key, { on: onBox.checked }))
+  testBtn.addEventListener('click', () => {
+    save.flush()
+    pm.testAxis(key)
+  })
+
+  // Off axes fold up so the view stays short. A real button, not details: the switch shares the row and must not toggle it.
+  const summary = h('span', { class: 'pm-ax-sum' })
+  const bodyId = `pm-ax-body-${key}`
+  const tog = h('button', { 'class': 'pm-ax-tog', 'type': 'button', 'text': '›', 'aria-controls': bodyId })
+  const body = h('div', { class: 'pm-ax-body', id: bodyId }, speed.row, lo.row, hi.row, h('div', { class: 'pm-row' }, testBtn))
+  let open = false
+  let avail = true
+  let wasOn: boolean | undefined
+  const show = () => {
+    // hidden also keeps the sliders and Test out of the tab order.
+    body.hidden = !open
+    tog.setAttribute('aria-expanded', String(open))
+    tog.setAttribute('aria-label', name(open ? 'hide limits' : 'show limits'))
+  }
+  tog.addEventListener('click', () => {
+    open = !open
+    show()
+  })
+
+  const el = h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': label },
+    h('div', { class: 'pm-row' }, h('span', { class: 'pm-label', text: label }), summary, h('label', { class: 'pm-switch' }, onBox, 'On'), tog),
+    body,
+  )
+  return {
+    el,
+    key,
+    label,
+    flush: save.flush,
+    isOpen: () => open,
+    available: () => avail,
+    // The sliders' own values, so the preview follows the hand before the debounced save lands.
+    limits: (): Pick<AxisLimits, 'maxSpm' | 'minDepth' | 'maxDepth'> => ({ maxSpm: Number(speed.input.value), minDepth: Number(lo.input.value), maxDepth: Number(hi.input.value) }),
+    sync(lim: AxisLimits, canTest: boolean, available: boolean, model: DeviceModel, undriven: boolean) {
+      avail = available
+      // The stored limits stay as they are; only what is shown and reachable follows the device.
+      onBox.checked = lim.on && available
+      onBox.disabled = !available
+      tog.disabled = !available
+      // Said in the summary line so it shows while the card is folded. The switch stays usable: the user may be about to enable the axis in playhound.
+      const mute = undriven && available && lim.on
+      if (mute)
+        summary.dataset.tone = 'warn'
+      else
+        delete summary.dataset.tone
+      summary.textContent = !available ? `Not on ${model}` : mute ? "Switched off in playhound's device settings: nothing will move." : lim.on ? `up to ${lim.maxSpm}/min, swing ${lim.minDepth}-${lim.maxDepth}%` : 'Off'
+      // Each On/Off switch resets the fold to match; opening an Off axis by hand lasts until the next one.
+      if (!available) {
+        open = false
+        wasOn = undefined
+      }
+      else if (lim.on !== wasOn) {
+        wasOn = lim.on
+        open = lim.on
+      }
+      show()
+      // A value still waiting to be saved wins over the stored one, or the slider would jump under the hand.
+      if (!Object.keys(patch).length) {
+        speed.set(lim.maxSpm)
+        lo.set(lim.minDepth)
+        hi.set(lim.maxDepth)
+      }
+      testBtn.disabled = !canTest || !available
+    },
+  }
+}
+
+type AxisCardHandle = ReturnType<typeof axisCard>
+// The 3D model is written about 20 times a second; the interval tells it how long to glide between two writes.
+const EMU_WRITE_MS = 50
+
+/** The 3D picture of the user's own limits, and a sentence per open card. It reads only the cards' sliders: nothing live and nothing written to the device. */
+function previewSection(ctx: PluginContext, cards: AxisCardHandle[]) {
+  const hint = h('div', { class: 'pm-note', text: 'Open an axis to see its preview.' })
+  const caps = h('div', { class: 'pm-ax-notes' })
+  const btn = h('button', { class: 'pm-btn pm-sm', type: 'button' })
+  const emuBox = h('div', { class: 'pm-pv-box' })
+  const emuMsg = h('div', { class: 'pm-note pm-pv-msg', text: 'Loading the 3D preview...' })
+  const emuWrap = h('div', { class: 'pm-pv-emu' }, emuBox, emuMsg)
+  const emuFail = h('div', { class: 'pm-note', text: 'The 3D preview could not load.' })
+  let paused = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+  let dead = false
+  let clock = 0
+  let last = -1
+  let raf = 0
+  let active: AxisKey | null = null
+  let model: DeviceModel = 'SR6'
+  let emu: Emu | null = null
+  let loading = false
+  let failed = false
+  let wrote = -Infinity
+  // Bumped whenever the emulator is dropped, so an open still in flight knows it arrived too late.
+  let gen = 0
+
+  // The one axis that moves in the 3D view: the one last touched or focused, else the first open one.
+  const moving = () => cards.find(c => c.key === active && c.isOpen()) ?? cards.find(c => c.isOpen())
+  const send = () => {
+    if (!emu)
+      return
+    const mover = moving()
+    // Every axis of the model gets a frame, so one that moved before returns to the centre.
+    const frames = AXIS_KEYS.filter(k => axisOnModel(k, model)).map(axis => ({ axis, pos: mover && mover.key === axis ? previewPose(mover.limits(), clock).pos : PREVIEW_CENTRE }))
+    try {
+      emu.write(previewTcode(frames, EMU_WRITE_MS))
+    }
+    catch {}
+  }
+  const showEmu = () => {
+    const open = cards.some(c => c.isOpen())
+    emuWrap.hidden = !open || failed
+    emuMsg.hidden = !loading
+    emuFail.hidden = !open || !failed
+  }
+  const dropEmu = () => {
+    gen++
+    loading = false
+    const old = emu
+    emu = null
+    try {
+      old?.destroy()
+    }
+    catch {}
+    emuBox.replaceChildren()
+  }
+  const openEmu = () => {
+    if (dead || emu || loading || failed)
+      return
+    const mine = ++gen
+    loading = true
+    const arrived = (e: Emu | null) => {
+      if (mine !== gen) {
+        try {
+          e?.destroy()
+        }
+        catch {}
+        return
+      }
+      loading = false
+      failed = !e
+      emu = e
+      // Paused (or reduced motion) still shows a pose: the centre, since the clock has not run.
+      send()
+      showEmu()
+    }
+    openEmulator(ctx, emuBox, model).then(arrived, () => arrived(null))
+  }
+
+  const frame = (ts: number) => {
+    raf = 0
+    // A long gap (a stalled tab) must not make the needle jump.
+    if (last >= 0)
+      clock += Math.min(0.1, (ts - last) / 1000)
+    last = ts
+    // Slack of a few ms so a 60 Hz screen writes every third frame, not every fourth.
+    if (ts - wrote >= EMU_WRITE_MS - 8) {
+      wrote = ts
+      send()
+    }
+    raf = requestAnimationFrame(frame)
+  }
+  const sync = () => {
+    const want = !dead && !paused && !document.hidden && cards.some(c => c.isOpen())
+    if (want && !raf) {
+      last = -1
+      wrote = -Infinity
+      raf = requestAnimationFrame(frame)
+    }
+    else if (!want && raf) {
+      cancelAnimationFrame(raf)
+      raf = 0
+    }
+  }
+  const label = () => {
+    btn.textContent = paused ? 'Play preview' : 'Pause preview'
+    btn.setAttribute('aria-pressed', String(paused))
+  }
+  const refresh = (next: DeviceModel) => {
+    // A new model needs a new emulator; a failed load is worth another try with it.
+    if (next !== model) {
+      model = next
+      failed = false
+      dropEmu()
+    }
+    const open = cards.filter(c => c.isOpen())
+    // The sliders move the numbers without moving the axes, so the words follow every refresh.
+    caps.replaceChildren(...open.map(c => h('div', { class: 'pm-note', text: previewSummary(c.label, c.limits()) })))
+    hint.hidden = open.length > 0
+    btn.hidden = !open.length
+    // The 3D view only lives while a card is open: its WebGL context is freed otherwise, and a failed load is tried again next time.
+    if (open.length) {
+      openEmu()
+    }
+    else {
+      failed = false
+      if (emu || loading)
+        dropEmu()
+    }
+    showEmu()
+    sync()
+  }
+  btn.addEventListener('click', () => {
+    paused = !paused
+    label()
+    sync()
+  })
+  // Events bubble from the sliders, the fold button and the switch: whatever she touches or focuses becomes the highlighted axis.
+  for (const c of cards) {
+    for (const ev of ['input', 'focusin', 'click']) {
+      c.el.addEventListener(ev, () => {
+        if (!c.available())
+          return
+        active = c.key
+        refresh(model)
+      })
+    }
+  }
+  document.addEventListener('visibilitychange', sync)
+  label()
+
+  return {
+    el: h('div', { 'class': 'pm-sec', 'role': 'group', 'aria-label': 'Preview' }, h('div', { class: 'pm-row' }, h('span', { class: 'pm-label pm-grow', text: 'Preview' }), btn), h('div', { class: 'pm-note', text: 'The most she can do on each open axis, at its fastest speed and widest range. It is only a picture: it never moves your device and does not depend on what is playing.' }), hint, emuWrap, emuFail, caps),
+    refresh,
+    stop() {
+      dead = true
+      document.removeEventListener('visibilitychange', sync)
+      dropEmu()
+      sync()
+    },
+  }
+}
+
+function axesView(root: HTMLElement, pm: Playmate, ctx: PluginContext, toChat: () => void): () => void {
+  const cards = pm.axisInfo().axes.map(a => axisCard(a.key, a.label, pm))
+  const preview = previewSection(ctx, cards)
+  const modelSel = h('select', { 'class': 'pm-sel pm-grow', 'aria-label': 'Your device' },
+    ...DEVICE_MODELS.map(m => h('option', { value: m, text: m === 'OSR2' ? 'OSR2 (stroke, twist, roll, pitch)' : 'SR6 (all axes)' })),
+  )
+  modelSel.addEventListener('change', () => pm.setDeviceModel(modelSel.value === 'OSR2' ? 'OSR2' : 'SR6'))
+  const notes = h('div', { class: 'pm-ax-notes', role: 'status' })
+  let shown = ''
+
+  root.append(h('div', { class: 'pm-view pm-scroll' },
+    h('div', { class: 'pm-row' }, h('button', { class: 'pm-link', type: 'button', text: '← Back', onclick: toChat }), h('span', { class: 'pm-title pm-grow', text: 'Axes' }), h('button', { class: 'pm-link', type: 'button', text: 'Settings', onclick: () => ctx.ui.openSettings() })),
+    h('label', { class: 'pm-row' }, h('span', { class: 'pm-label', text: 'Your device' }), modelSel),
+    notes,
+    ...cards.map(c => c.el),
+    preview.el,
+  ))
+
+  const render = () => {
+    const info = pm.axisInfo()
+    const msgs = [!info.masterOn && 'Extra axes are off. Switch them on in Settings.', !info.available && "No axis output right now. Connect your device and switch its axes on in playhound's device settings (this also needs a playhound version with axis support)."].filter(Boolean) as string[]
+    // Rewritten only when the words change, so a screen reader does not repeat itself.
+    if (msgs.join('|') !== shown) {
+      shown = msgs.join('|')
+      notes.replaceChildren(...msgs.map(text => h('div', { class: 'pm-note', text })))
+    }
+    // Set in place, and only when it differs, so a choice being made is not interrupted.
+    if (modelSel.value !== info.model)
+      modelSel.value = info.model
+    info.axes.forEach((a, i) => cards[i].sync(a.limits, a.canTest, a.available, info.model, info.available && a.drivable === false))
+    preview.refresh(info.model)
+  }
+  render()
+  const off = pm.onChange(render)
+  const offSettings = ctx.settings.onChange(render)
+  return () => {
+    off()
+    offSettings()
+    preview.stop()
+    for (const c of cards) c.flush()
   }
 }

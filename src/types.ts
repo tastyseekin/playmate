@@ -307,7 +307,42 @@ export interface MotionTarget {
   shape?: 'sine' | 'ease' | 'pulse' | 'saw' | 'sharp'
 }
 
+/** What a plugin asks of one extra axis (API 13). Every field is optional; an omitted field keeps its last value. */
+export interface AxisTarget {
+  /** Cycles per minute (one full there and back), absolute; ignored while `ratio` is set; capped by the speed ceiling. */
+  spm?: number
+  /** Times the stroke generator's own current (ramped) speed, 0–4; wins over `spm`. Needs the stroke (not `take({ stroke: false })`): without it the axis stands still. */
+  ratio?: number
+  /** Swing, 0–1 of the axis range. */
+  depth?: number
+  /** Middle of the swing, 0 (bottom) – 1 (top). */
+  center?: number
+  shape?: 'sine' | 'ease' | 'pulse' | 'saw' | 'sharp'
+  /** 0–1 of a cycle the axis lags behind: with `ratio` relative to the stroke's phase, with `spm` relative to the axis's own start. */
+  phase?: number
+}
+
+/**
+ * The extra axes, while a plugin holds them (API 13). Range, invert, the speed
+ * ceiling, the intensity knob, the edge's hold-back and panic apply as they do
+ * to the stroke; playhound moves the axis, the plugin only sets parameters.
+ */
+export interface AxisControl {
+  /** The channels a plugin may drive here, e.g. ['R0', 'R1', 'R2', 'L1', 'L2']. */
+  readonly channels: readonly string[]
+  /** Drive one channel. Unknown channels, non-numbers and out-of-range values are ignored or clamped, never thrown; does nothing while panic is on. */
+  set: (channel: string, target: AxisTarget) => void
+  /** Depth ramps to 0 and the axis eases to its home in about 600 ms, then stays there until the next `set`. */
+  still: (channel: string) => void
+  /** `still` for every channel the plugin holds; harmless when repeated or while panic is on. */
+  stopAll: () => void
+  /** Ease home, then give the channel back (to a link, the secondary axes, or nothing); no argument gives back all. */
+  release: (channel?: string) => void
+}
+
 export interface MotionReadout {
+  /** The channels a plugin may drive now (API 13); absent or empty: no per-axis output. */
+  axes?: string[]
   spm: number
   depth: number
   /** Where the stroke axis is now, 0-1: the generator's output, or a script's while one plays; before range and invert, as motion.axes has it. */
@@ -345,6 +380,14 @@ export interface MotionControl {
   /** Hand the generator back: its settings as they were before `take()`, and stopped. */
   release: () => void
   readonly active: boolean
+  /** The extra axes (API 13); absent on a playhound without them. */
+  axes?: AxisControl
+}
+
+/** Options of `motion.take` (API 13). */
+export interface MotionTakeOptions {
+  /** `false`: drive axes only. The user's stroke generator, source and settings are left alone, and no session is needed. Default true. */
+  stroke?: boolean
 }
 
 /** A command in the palette (Ctrl K), listed under the plugin's name. */
@@ -970,7 +1013,7 @@ export interface PluginContext {
   }
   motion: {
     /** Take the stroke generator (the Manual source). Null while panic is on. */
-    take: () => MotionControl | null
+    take: (opts?: MotionTakeOptions) => MotionControl | null
     readout: () => MotionReadout
     /**
      * Reshape script playback on its way to the device. One filter per

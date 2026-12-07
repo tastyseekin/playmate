@@ -80,6 +80,36 @@ test('short sentences are glued to the next, with their moves', () => {
   assert.deepEqual(out[0].moves, [{ kind: 'speed', value: 40 }])
 })
 
+test('axis and pattern tags ride on their sentence and stay out of the voice, however the stream is chunked', () => {
+  const reply = '[twist 20 depth 30] Slow circles for you now. [pattern circle] Feel it turn? [axes off] That is all. [roll still]'
+  const expected = run([reply])
+  assert.deepEqual(expected.map(s => s.text), ['Slow circles for you now.', 'Feel it turn?', 'That is all.', ''])
+  assert.deepEqual(expected.map(s => s.moves.map(m => m.kind)), [['axis'], ['pattern'], ['pattern'], ['axis']])
+  assert.deepEqual(expected[3].moves, [{ kind: 'axis', axis: 'roll', still: true }])
+  for (const s of expected)
+    assert.doesNotMatch(s.speech, /twist|pattern|axes|roll|\[/)
+  assert.deepEqual(run(charByChar(reply)), expected)
+  assert.deepEqual(run(['[tw', 'ist 2', '0 depth 30] Slow circles for you now. [patt', 'ern cir', 'cle] Feel it turn? [axes o', 'ff] That is all. [roll st', 'ill]']), expected)
+})
+
+test('an unknown pattern is dropped without a sound; sound tags still reach the voice', () => {
+  const out = run(['[pattern zigzag] Come closer to me now [sigh]. [рычит] Иди сюда [twist 0.5]'])
+  assert.deepEqual(out.map(s => s.moves), [[], [{ kind: 'axis', axis: 'twist', spm: 0.5 }]])
+  assert.doesNotMatch(out[0].speech, /pattern|zigzag/)
+  assert.match(out[0].speech, /\[sigh\]/)
+  assert.match(out[1].speech, /\[рычит\]/)
+})
+
+test('a control word with trailing punctuation is never spoken, a punctuated sound tag is', () => {
+  const chunks = ['Come closer [twist.] to me now [sway-ish] and [roll,] stay [pattern!] there [sighs.] ok.']
+  for (const c of [chunks, charByChar(chunks[0])]) {
+    const out = run(c)
+    assert.deepEqual(out.flatMap(s => s.moves), [])
+    assert.doesNotMatch(out.map(s => s.speech).join(' '), /twist|sway|roll|pattern/)
+    assert.match(out.map(s => s.speech).join(' '), /\[sighs\.\]/)
+  }
+})
+
 test('stage directions and emojis are not spoken', () => {
   const out = run(['*leans in* Come closer (softly) 😘 my love, closer.'])
   assert.equal(out[0].speech, 'Come closer my love, closer.')

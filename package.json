@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "build:public": "node build.mjs --public --minify",
-    "test": "node --import tsx --test test/tags.test.ts test/splitter.test.ts test/brain.test.ts test/library.test.ts test/session.test.ts test/scope.test.ts",
+    "test": "node --import tsx --test test/tags.test.ts test/splitter.test.ts test/brain.test.ts test/library.test.ts test/session.test.ts test/scope.test.ts test/axes.test.ts test/combos.test.ts test/prompt.test.ts test/axisOutput.test.ts test/axesPreview.test.ts test/emulator.test.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.25.12",
+    "osr-emu": "0.7.0",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3"
   },
