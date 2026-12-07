@@ -257,7 +257,7 @@ export function fields(ctx: PluginContext, fetchFn: FetchFn, deps: FieldDeps): S
     { key: 'speechSpeed', type: 'slider', label: 'Speech speed', min: 0.5, max: 2, step: 0.05, unit: '×', default: 1, when: voiceOn },
 
     { type: 'heading', label: 'Movement limits', hint: 'What the AI may ask for. The app\'s own speed ceiling still applies.' },
-    { key: 'maxSpm', type: 'slider', label: 'Fastest it may go', min: 10, max: ceiling, step: 5, unit: '/min', default: Math.min(DEFAULTS.maxSpm, ceiling) },
+    { key: 'maxSpm', type: 'slider', label: 'Fastest it may go', hint: `Strokes a minute. It can go up to playhound's own speed ceiling, now ${ceiling}; raise that in the Motion panel under Safety limits.`, min: 10, max: ceiling, step: 5, unit: '/min', default: Math.min(DEFAULTS.maxSpm, ceiling) },
     { key: 'minDepth', type: 'slider', label: 'Shortest stroke', min: 0, max: 100, step: 5, unit: '%', default: DEFAULTS.minDepth },
     { key: 'maxDepth', type: 'slider', label: 'Longest stroke', min: 0, max: 100, step: 5, unit: '%', default: DEFAULTS.maxDepth },
     { key: 'edgeSeconds', type: 'slider', label: 'Edge hold', min: 5, max: 60, step: 1, unit: 's', default: DEFAULTS.edgeSeconds },

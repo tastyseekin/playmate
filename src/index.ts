@@ -17,10 +17,23 @@ export default async function activate(ctx: PluginContext) {
   await pm.loadPrompts()
 
   ctx.ui.style(CSS)
-  ctx.ui.settings(fields(ctx, ctx.net.fetch, {
-    maxAppSpm: () => ctx.motion.readout().maxSpm,
+  // "Fastest it may go" tops out at playhound's own speed ceiling. The fields
+  // are drawn again when that ceiling moves, so raising it in the Motion panel
+  // lets the slider go higher without switching playmate off and on.
+  const appCeiling = () => Math.round(ctx.motion.readout().maxSpm)
+  const showSettings = () => ctx.ui.settings(fields(ctx, ctx.net.fetch, {
+    maxAppSpm: appCeiling,
     characters: async () => pm.chars.map(c => ({ value: c.id, label: c.name || c.id })),
   }))
+  showSettings()
+  let shownCeiling = appCeiling()
+  const ceilingWatch = setInterval(() => {
+    const now = appCeiling()
+    if (now !== shownCeiling && Number.isFinite(now) && now > 0) {
+      shownCeiling = now
+      showSettings()
+    }
+  }, 2000)
   ctx.ui.panel({ title: 'playmate', icon: ICON, mount: el => mountPanel(el, pm, ctx) })
 
   const offPanic = ctx.safety.onPanic(() => pm.panic())
@@ -40,6 +53,7 @@ export default async function activate(ctx: PluginContext) {
   void pm.refreshVoice()
 
   return () => {
+    clearInterval(ceilingWatch)
     if (voiceTimer)
       clearTimeout(voiceTimer)
     offPanic()
