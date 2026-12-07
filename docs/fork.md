@@ -3,7 +3,7 @@
 This fork follows `whatmekota/playmate` and adds its own work. Branches:
 
 - `main`: a mirror of upstream. Only ever fast-forwarded (`git fetch upstream && git merge --ff-only upstream/main`).
-- `develop`: the product. Upstream plus the fork's features (the extra axes, the language fix). The plugin zip is built from here.
+- `develop`: the product. Upstream plus the fork's own work. The extra axes and the language fix are upstream since 0.3.0. The plugin zip is built from here.
 - `feat/*`, `fix/*`: one branch per upstream pull request, cut from `main`. Never from `develop`.
 
 ## Taking an upstream release
@@ -19,4 +19,4 @@ This fork follows `whatmekota/playmate` and adds its own work. Branches:
 ## Building
 
 Never create a `.env` here: `build.mjs` bakes it into the plugin. Use `node build.mjs` for a local build and load `dist/` in playhound
-("Load from folder"). The axes need a playhound with plugin API 10 (see README).
+("Load from folder"). The axes need playhound 2.4.3 or newer, plugin API 13 (see README).

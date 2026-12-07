@@ -118,6 +118,17 @@ test('starting a session earns First date', () => {
   pm.dispose()
 })
 
+test('a character\'s own language wins over the Settings one, and blank falls back to it', () => {
+  const { ctx } = fakeCtx({ playing: false, hasScript: false, title: null }, { character: 'ani-en', language: 'fr' })
+  const pm = new Playmate(ctx, { tickMs: 1e9 })
+  pm.updateChar('ani-en', { language: 'de' })
+  assert.equal(pm.language(), 'de')
+  assert.match(pm.system(), /Always reply in German/)
+  pm.updateChar('ani-en', { language: '' })
+  assert.equal(pm.language(), 'fr')
+  pm.dispose()
+})
+
 const idle = { playing: false, hasScript: false, title: null }
 
 /** A session with a recording axis output; the master switch is on unless the settings say otherwise. */
@@ -1332,13 +1343,12 @@ test('losing the output stills the axes and forgets their states; the next one s
   pm.dispose()
 })
 
-test('a character\'s own language wins over the Settings one, and blank falls back to it', () => {
-  const { ctx } = fakeCtx({ playing: false, hasScript: false, title: null }, { character: 'ani-en', language: 'fr' })
-  const pm = new Playmate(ctx, { tickMs: 1e9 })
-  pm.updateChar('ani-en', { language: 'de' })
-  assert.equal(pm.language(), 'de')
-  assert.match(pm.system(), /Always reply in German/)
-  pm.updateChar('ani-en', { language: '' })
-  assert.equal(pm.language(), 'fr')
+test('when playhound will not hand over the stroke, she says what to press there', () => {
+  const f = fakeCtx(idle)
+  f.ctx.motion.take = () => null
+  const pm = new Playmate(f.ctx, { tickMs: 1e9 })
+  pm.start()
+  const said = pm.log.find(e => e.who === 'sys' && e.error)
   pm.dispose()
+  assert.match(JSON.stringify(said?.parts ?? []), /After a Stop in playhound, press Start or Allow there/)
 })

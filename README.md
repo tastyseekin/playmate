@@ -60,7 +60,9 @@ The tags are never spoken.
 
 **Safety:** **Esc**, the safe word and `[stop]` bring every extra axis to the centre and keep it still. `[edge]` holds them at the centre. Her scripted videos play as they are, and axis tags are ignored while one plays. Ending the session or losing the device eases them to the centre.
 
-It needs a playhound with plugin API 10 or newer, a connected device, and the axes switched on in playhound's own device settings. Without those the Axes view says there is no axis output right now, and nothing moves (the preview still works). An axis you switched on here but playhound has off says so on its card.
+It needs playhound 2.4.3 or newer (plugin API 13), a connected device, and the axes switched on in playhound's own device settings. Without those the Axes view says there is no axis output right now, and nothing moves (the preview still works). An axis you switched on here but playhound has off says so on its card.
+
+A Stop in playhound (its Stop button, the gamepad, the phone remote, a cool-down or the idle cut-off) takes the stroke and the axes from her. She moves nothing until you press Start or Allow there, or start a mood; then press **Take back** here. A script on a playing video still moves the device, and panic stops everything.
 
 **Privacy:** the only new thing sent anywhere is a few more lines in the prompt that already goes to the brain you chose. Nothing else leaves the app.
 

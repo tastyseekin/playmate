@@ -847,7 +847,7 @@ export class Playmate {
     const c = this.ctx.motion.take()
     this.control = c
     if (!c) {
-      this.sys('Could not take the stroke generator', true)
+      this.sys('Could not take the stroke generator. After a Stop in playhound, press Start or Allow there, then try again.', true)
     }
     else {
       this.pushMotion()

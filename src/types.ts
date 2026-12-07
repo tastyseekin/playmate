@@ -307,7 +307,7 @@ export interface MotionTarget {
   shape?: 'sine' | 'ease' | 'pulse' | 'saw' | 'sharp'
 }
 
-/** What a plugin asks of one extra axis (API 10). Every field is optional; an omitted field keeps its last value. */
+/** What a plugin asks of one extra axis (API 13). Every field is optional; an omitted field keeps its last value. */
 export interface AxisTarget {
   /** Cycles per minute (one full there and back), absolute; ignored while `ratio` is set; capped by the speed ceiling. */
   spm?: number
@@ -323,7 +323,7 @@ export interface AxisTarget {
 }
 
 /**
- * The extra axes, while a plugin holds them (API 10). Range, invert, the speed
+ * The extra axes, while a plugin holds them (API 13). Range, invert, the speed
  * ceiling, the intensity knob, the edge's hold-back and panic apply as they do
  * to the stroke; playhound moves the axis, the plugin only sets parameters.
  */
@@ -341,7 +341,7 @@ export interface AxisControl {
 }
 
 export interface MotionReadout {
-  /** The channels a plugin may drive now (API 10); absent or empty: no per-axis output. */
+  /** The channels a plugin may drive now (API 13); absent or empty: no per-axis output. */
   axes?: string[]
   spm: number
   depth: number
@@ -380,11 +380,11 @@ export interface MotionControl {
   /** Hand the generator back: its settings as they were before `take()`, and stopped. */
   release: () => void
   readonly active: boolean
-  /** The extra axes (API 10); absent on a playhound without them. */
+  /** The extra axes (API 13); absent on a playhound without them. */
   axes?: AxisControl
 }
 
-/** Options of `motion.take` (API 10). */
+/** Options of `motion.take` (API 13). */
 export interface MotionTakeOptions {
   /** `false`: drive axes only. The user's stroke generator, source and settings are left alone, and no session is needed. Default true. */
   stroke?: boolean
