@@ -1,3 +1,5 @@
+import type { AxisConfig, AxisKey, AxisLimits, AxisStates, DeviceModel } from './axes'
+import type { AxisOutput } from './axisOutput'
 import type { TtsStream } from './fish'
 import type { Character } from './prompt'
 import type { LibraryVideo } from './types'
@@ -5,12 +7,15 @@ import type { Sentence } from './splitter'
 import type { Limits, Move, MotionState } from './tags'
 import type { MotionControl, PluginContext } from './types'
 import { Speaker } from './audio'
+import { applyAxisMoves, axisOnModel, AXIS_DEFS, AXIS_KEYS, DEFAULT_DEVICE_MODEL, defaultAxisConfig, defaultAxisState, defaultAxisStates, effectiveSpm, modelAxisConfig, sanitizeAxisConfig, sanitizeDeviceModel } from './axes'
+import { createAxisOutput, guardedOutput } from './axisOutput'
 import { Awards } from './awards'
+import { expandPattern } from './combos'
 import { Ears } from './ears'
 import { libraryOverview, parseQuery, resolveQuery } from './library'
 import { Cancelled, ChatBrain, NoVision } from './brain'
 import { parseVoiceId, synthesize, voiceInfo } from './fish'
-import { contextLine, DEFAULT_CHARACTERS, DEFAULT_MAIN, RETIRED_CHARACTERS, finalLine, isSafeWord, openingLine, safeWordLine, systemPrompt, tickLine, videoEventLine } from './prompt'
+import { axesBits, contextLine, DEFAULT_CHARACTERS, DEFAULT_MAIN, RETIRED_CHARACTERS, finalLine, isSafeWord, openingLine, safeWordLine, systemPrompt, tickLine, videoEventLine } from './prompt'
 import { brainConfig, read, sttConfig } from './settings'
 
 /** How much longer the chat may make one session, minutes. */
@@ -70,6 +75,8 @@ export type VoiceState = 'off' | 'unknown' | 'checking' | 'ok' | 'down' | 'token
 interface StoredPrompts { main?: string | null, chars?: Character[] }
 
 const LOG_MAX = 200
+/** How long one axis runs when the user tries it from the Axes view. */
+const AXIS_TEST_MS = 4000
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
 
 export class Playmate {
@@ -95,6 +102,8 @@ export class Playmate {
   private overview = ''
   /** What became of her last [play …], told to her once in the next turn. */
   private playNote = ''
+  /** The extra axes she was last told are in play (or saw in the prompt), to say what changed since. */
+  private axesTold: AxisKey[] = []
   /** The video she put on, while it plays. */
   videoId: string | null = null
   videoTitle = ''
@@ -105,6 +114,17 @@ export class Playmate {
   private visionRefused = false
   main: string | null = null
   chars: Character[] = clone(DEFAULT_CHARACTERS)
+  /** What the user allows per extra axis, and what she last asked of each. */
+  axisConfig: AxisConfig = defaultAxisConfig()
+  /** Which device the axes are for; an axis it lacks counts as switched off, whatever is stored for it. */
+  deviceModel: DeviceModel = DEFAULT_DEVICE_MODEL
+  axes: AxisStates = defaultAxisStates()
+  readonly axisOut: AxisOutput
+  private axisTests = new Map<AxisKey, ReturnType<typeof setTimeout>>()
+  /** The drivable axes the view was last told about; null while the output is unavailable. */
+  private outputSeen: string | null
+  private offPlayer?: () => void
+  private offSettings?: () => void
 
   readonly speaker = new Speaker()
   /** Her achievements in playhound's Stats. */
@@ -127,12 +147,22 @@ export class Playmate {
   private listeners = new Set<() => void>()
   private emitQueued = false
 
-  constructor(private ctx: PluginContext, opts: { tickMs?: number } = {}) {
+  constructor(private ctx: PluginContext, opts: { tickMs?: number, axisOut?: AxisOutput } = {}) {
+    this.axisOut = guardedOutput(opts.axisOut ?? createAxisOutput(ctx), ctx.log)
+    this.outputSeen = this.axisOut.available ? AXIS_KEYS.filter(k => this.axisOut.canDrive(k)).join() : null
     this.awards = new Awards(ctx)
     this.awards.define()
     this.tickTimer = setInterval(() => this.tick(), opts.tickMs ?? 1000)
     // Older playhound builds have no playback API: then she just can't put videos on.
     ctx.playback?.onEnded?.(id => this.onVideoEnded(id))
+    // A script that starts playing, by her pick or his own, takes the device from the axes at once.
+    this.offPlayer = ctx.player.onChange?.(() => {
+      this.guardAxes()
+      // The Test button follows the video too.
+      this.emit()
+    })
+    // Switching the master switch off stops the axes now, not at the next tick.
+    this.offSettings = ctx.settings.onChange?.(() => this.guardAxes())
     this.ears = new Ears(
       ctx.net.fetch,
       () => sttConfig(this.settings()),
@@ -213,7 +243,8 @@ export class Playmate {
       sessionMin: this.sessionMin(),
       lead: s.lead,
       video: this.videoPlaying() ? { title: this.currentVideoTitle(), script: this.ctx.player.script?.() ?? null } : null,
-      note: this.takePlayNote(),
+      note: [this.takePlayNote(), this.takeAxesNote()].filter(Boolean).join('; '),
+      ...(this.axesActive() ? { axes: axesBits(this.axes, this.modelConfig(), this.motion.spm) } : {}),
     }
   }
 
@@ -266,6 +297,26 @@ export class Playmate {
     return n
   }
 
+  /** What he switched on or off since she last knew, once. The prompt lists the axes; she would not notice a change in it. */
+  private takeAxesNote() {
+    const now = this.countedAxes()
+    const added = now.filter(k => !this.axesTold.includes(k))
+    const gone = this.axesTold.filter(k => !now.includes(k))
+    this.axesTold = now
+    const list = (ks: AxisKey[]) => ks.length > 1 ? `${ks.slice(0, -1).join(', ')} and ${ks.at(-1)}` : ks[0]
+    const them = (ks: AxisKey[]) => ks.length > 1 ? 'them' : 'it'
+    // An axis that is still on but no longer counts went with the master switch, so it is not named.
+    const off = gone.filter(k => !this.modelConfig()[k].on)
+    const bits: string[] = []
+    if (added.length)
+      bits.push(`the user just switched on ${list(added)}; use ${them(added)}`)
+    if (off.length)
+      bits.push(`the user switched off ${list(off)}; do not use ${them(off)}`)
+    if (gone.length > off.length)
+      bits.push('extra axes were switched off')
+    return bits.join('; ')
+  }
+
   /**
    * A scripted video is playing, whoever put it on: its script drives the
    * device then, not her. (Paused, the generator has the device again.)
@@ -273,6 +324,13 @@ export class Playmate {
   videoPlaying(): boolean {
     const p = this.ctx.player.state()
     return p.playing && p.hasScript && !!p.title
+  }
+
+  /** Her [play] is on its way and the host doesn't report it playing yet, so the axes must not start meanwhile. */
+  private playPending = false
+
+  private scriptBusy(): boolean {
+    return this.videoPlaying() || this.playPending
   }
 
   /** The video she put on is the one playing. */
@@ -328,32 +386,39 @@ export class Playmate {
   private async playVideo(raw: string) {
     if (!this.canPickVideos())
       return
-    if (!this.libraryList.length)
-      this.libraryList = await this.ctx.library.list()
-    const r = resolveQuery(this.libraryList, parseQuery(raw), this.played)
-    if (!('video' in r)) {
-      this.playNote = `your [play ${raw}] put nothing on: ${r.reason}`
-      this.sys(`Nothing to put on for "${raw}": ${r.reason}`, true)
-      return
+    this.playPending = true
+    try {
+      if (!this.libraryList.length)
+        this.libraryList = await this.ctx.library.list()
+      const r = resolveQuery(this.libraryList, parseQuery(raw), this.played)
+      if (!('video' in r)) {
+        this.playNote = `your [play ${raw}] put nothing on: ${r.reason}`
+        this.sys(`Nothing to put on for "${raw}": ${r.reason}`, true)
+        return
+      }
+      const v = r.video
+      // The script drives the device now; when it stops, nothing picks up by itself.
+      this.motion = { ...this.motion, spm: 0 }
+      this.clearEdge()
+      this.stopAxes()
+      this.control?.hold()
+      const ok = await this.ctx.playback.play(v.id)
+      if (!ok) {
+        this.playNote = `your [play ${raw}] failed to start "${v.title}"`
+        this.sys(`Couldn't play "${v.title}"`, true)
+        return
+      }
+      this.videoId = v.id
+      this.videoTitle = v.title
+      this.played.add(v.id)
+      this.lastVideoNudge = Date.now()
+      this.awards.unlock('her-pick')
+      this.playNote = `your [play ${raw}] put on "${v.title}"${v.intensity ? ` (${v.intensity.band})` : ''}${v.finishes ? `, one he came to ${v.finishes}× before` : ''}`
+      this.sys(`▶ ${v.title}`)
     }
-    const v = r.video
-    // The script drives the device now; when it stops, nothing picks up by itself.
-    this.motion = { ...this.motion, spm: 0 }
-    this.clearEdge()
-    this.control?.hold()
-    const ok = await this.ctx.playback.play(v.id)
-    if (!ok) {
-      this.playNote = `your [play ${raw}] failed to start "${v.title}"`
-      this.sys(`Couldn't play "${v.title}"`, true)
-      return
+    finally {
+      this.playPending = false
     }
-    this.videoId = v.id
-    this.videoTitle = v.title
-    this.played.add(v.id)
-    this.lastVideoNudge = Date.now()
-    this.awards.unlock('her-pick')
-    this.playNote = `your [play ${raw}] put on "${v.title}"${v.intensity ? ` (${v.intensity.band})` : ''}${v.finishes ? `, one he came to ${v.finishes}× before` : ''}`
-    this.sys(`▶ ${v.title}`)
   }
 
   private onVideoEnded(id: string | null) {
@@ -401,7 +466,7 @@ export class Playmate {
 
   system() {
     const s = this.settings()
-    return systemPrompt(this.mainPrompt(), this.character(), { language: this.language(), limits: this.limits(), edgeSeconds: s.edgeSeconds, safeWord: s.safeWord.trim() || 'red' }, s.libraryOn && this.canPickVideos() ? this.overview : '', this.visionOn())
+    return systemPrompt(this.mainPrompt(), this.character(), { language: this.language(), limits: this.limits(), edgeSeconds: s.edgeSeconds, safeWord: s.safeWord.trim() || 'red', ...(this.axesActive() ? { axes: this.modelConfig() } : {}) }, s.libraryOn && this.canPickVideos() ? this.overview : '', this.visionOn())
   }
 
   isDefaultChar(id: string) {
@@ -440,6 +505,8 @@ export class Playmate {
     catch (e) {
       this.ctx.log('could not load prompts', e)
     }
+    // Startup calls only this one: the axis limits come along.
+    await this.loadAxes()
     this.emit()
   }
 
@@ -516,6 +583,215 @@ export class Playmate {
     return this.running && !this.control?.active
   }
 
+  // ─── Extra axes ───────────────────────────────────────────────────────────
+
+  async loadAxes() {
+    try {
+      this.axisConfig = sanitizeAxisConfig(await this.ctx.storage.get('axes'))
+    }
+    catch (e) {
+      this.ctx.log('could not load axes', e)
+    }
+    try {
+      this.deviceModel = sanitizeDeviceModel(await this.ctx.storage.get('axesModel'))
+    }
+    catch (e) {
+      this.ctx.log('could not load the device model', e)
+    }
+    this.emit()
+  }
+
+  private async saveAxes() {
+    try {
+      await this.ctx.storage.set('axes', clone(this.axisConfig))
+    }
+    catch (e) {
+      this.ctx.log('could not save axes', e)
+    }
+    this.emit()
+  }
+
+  private async saveDeviceModel() {
+    try {
+      await this.ctx.storage.set('axesModel', this.deviceModel)
+    }
+    catch (e) {
+      this.ctx.log('could not save the device model', e)
+    }
+    this.emit()
+  }
+
+  /** The user's limits with every axis the device lacks switched off, for everything that decides what may move. */
+  private modelConfig(): AxisConfig {
+    return modelAxisConfig(this.axisConfig, this.deviceModel)
+  }
+
+  /** An axis the new model lacks is stilled like one that was switched off; the stored limits stay for when the model changes back. */
+  setDeviceModel(model: DeviceModel) {
+    const next = sanitizeDeviceModel(model)
+    if (next !== this.deviceModel) {
+      this.deviceModel = next
+      for (const k of AXIS_KEYS) {
+        if (axisOnModel(k, next))
+          continue
+        this.endAxisTest(k)
+        this.axes = { ...this.axes, [k]: defaultAxisState() }
+        this.axisOut.still(k)
+      }
+    }
+    void this.saveDeviceModel()
+  }
+
+  /** The master switch is on, the host can drive extra axes, and the user switched one on. */
+  axesActive(): boolean {
+    return this.settings().extraAxes && this.axisOut.available && AXIS_KEYS.some(k => this.modelConfig()[k].on)
+  }
+
+  /** The axes she is told about and may move: none unless the whole feature is usable. */
+  private countedAxes(): AxisKey[] {
+    return this.axesActive() ? AXIS_KEYS.filter(k => this.modelConfig()[k].on) : []
+  }
+
+  /** Change one axis's limits; what is out of range is held to range, and a running axis is held to the new limits. */
+  setAxisLimits(key: AxisKey, patch: Partial<AxisLimits>) {
+    const prev = this.axisConfig[key]
+    if (!prev)
+      return
+    const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+    const merged: AxisLimits = {
+      on: typeof patch.on === 'boolean' ? patch.on : prev.on,
+      maxSpm: isNum(patch.maxSpm) ? patch.maxSpm : prev.maxSpm,
+      minDepth: isNum(patch.minDepth) ? patch.minDepth : prev.minDepth,
+      maxDepth: isNum(patch.maxDepth) ? patch.maxDepth : prev.maxDepth,
+    }
+    // A depth pushed past the other one takes it along.
+    if (merged.minDepth > merged.maxDepth) {
+      if (isNum(patch.minDepth) && !isNum(patch.maxDepth))
+        merged.maxDepth = merged.minDepth
+      else if (isNum(patch.maxDepth) && !isNum(patch.minDepth))
+        merged.minDepth = merged.maxDepth
+    }
+    const next = sanitizeAxisConfig({ [key]: merged })[key]
+    const ran = this.axisRuns(key)
+    this.axisConfig = { ...this.axisConfig, [key]: next }
+    // A test started under the old limits must not outlive them.
+    this.endAxisTest(key)
+    const cfg = this.modelConfig()
+    if (!cfg[key].on) {
+      this.axes = { ...this.axes, [key]: { ...this.axes[key], spm: 0, ratio: null } }
+      this.axisOut.still(key)
+    }
+    else {
+      const { states } = applyAxisMoves(this.axes, [{ kind: 'axis', axis: key, depth: this.axes[key].depth, pos: this.axes[key].pos, spm: this.axes[key].ratio == null ? this.axes[key].spm : undefined }], cfg)
+      this.axes = states
+      // Through the same guards as her tags; it stills the axis when the new limits leave it no speed.
+      if (ran)
+        this.pushAxis(key)
+    }
+    void this.saveAxes()
+  }
+
+  /** What the Axes view shows: copies, so the panel can't change the limits behind the session's back. */
+  axisInfo() {
+    const available = this.axisOut.available
+    return {
+      masterOn: this.settings().extraAxes,
+      available,
+      model: this.deviceModel,
+      // Without an output the view says so itself; a channel the host doesn't list is one it will not move.
+      axes: AXIS_DEFS.map(d => ({ key: d.key, label: d.label, channel: d.channel, available: axisOnModel(d.key, this.deviceModel), drivable: !available || this.axisOut.canDrive(d.key), limits: { ...this.axisConfig[d.key] }, canTest: this.canTestAxis(d.key) })),
+    }
+  }
+
+  /** A test would move this axis: the switches are on and nothing else has the device. Not over her own moves either, the test would overwrite the axis and then still it. */
+  canTestAxis(key: AxisKey): boolean {
+    return !!this.modelConfig()[key]?.on && this.axesActive() && !this.ctx.safety.panicked() && !this.safeHold && this.edgeUntil <= Date.now() && !this.scriptBusy() && !this.axisRuns(key)
+  }
+
+  /** Move only this axis for a few seconds, gently and well inside its own limits, so the user can see what it does. */
+  testAxis(key: AxisKey) {
+    if (!this.canTestAxis(key))
+      return
+    const lim = this.modelConfig()[key]
+    clearTimeout(this.axisTests.get(key))
+    this.axisOut.set(key, { spm: Math.min(10, lim.maxSpm), depth: (lim.minDepth + lim.maxDepth) / 2, pos: 50, shape: 'sine', phase: 0 })
+    this.axisTests.set(key, setTimeout(() => this.endAxisTest(key), AXIS_TEST_MS))
+    this.emit()
+  }
+
+  private endAxisTest(key: AxisKey) {
+    const t = this.axisTests.get(key)
+    if (!t)
+      return
+    clearTimeout(t)
+    this.axisTests.delete(key)
+    this.axisOut.still(key)
+    this.emit()
+  }
+
+  private endAxisTests() {
+    for (const k of [...this.axisTests.keys()]) this.endAxisTest(k)
+  }
+
+  /** Every axis to centre and forgotten, at the moment the stroke stops. */
+  private stopAxes() {
+    this.endAxisTests()
+    this.axisOut.stopAll()
+    this.axes = defaultAxisStates()
+  }
+
+  private axisRuns(key: AxisKey) {
+    const s = this.axes[key]
+    return s.spm > 0 || s.ratio !== null
+  }
+
+  /** The axes run only while she has the device: a script playing, lost control or the master switch off stops them. */
+  private guardAxes() {
+    this.watchOutput()
+    const busy = this.axisTests.size > 0 || AXIS_KEYS.some(k => this.axisRuns(k))
+    if (busy && (this.scriptBusy() || !this.axesActive() || (this.running && !this.control?.active)))
+      this.stopAxes()
+  }
+
+  /** The host can gain or lose the axes at any time (device connected or lost, the user enabling one in playhound): the view redraws when that changes. */
+  private watchOutput() {
+    const seen = this.axisOut.available ? AXIS_KEYS.filter(k => this.axisOut.canDrive(k)).join() : null
+    if (seen === this.outputSeen)
+      return
+    this.outputSeen = seen
+    this.emit()
+  }
+
+  /** Her axis and pattern tags, held to the user's limits; a pattern is first made into the moves it stands for. */
+  private moveAxes(moves: Move[]) {
+    const cfg = this.modelConfig()
+    const axisMoves = moves.flatMap(m => m.kind === 'pattern' ? expandPattern(m.name, cfg) : m.kind === 'axis' ? [m] : [])
+    const { states, changed } = applyAxisMoves(this.axes, axisMoves, cfg)
+    this.axes = states
+    for (const k of changed)
+      this.pushAxis(k)
+  }
+
+  /** The only way her axis moves reach the output: speed and depth are cut to the user's limits here, not trusted from the state. */
+  private pushAxis(key: AxisKey) {
+    // Nothing moves while the stroke isn't hers to move: edge hold, safe word, panic, a script or no control.
+    if (!this.axesActive() || !this.control?.active || this.safeHold || this.edgeUntil > Date.now() || this.scriptBusy() || this.ctx.safety.panicked())
+      return
+    const lim = this.modelConfig()[key]
+    const st = this.axes[key]
+    // Her tag replaces a running test; its timer must not still the axis later.
+    clearTimeout(this.axisTests.get(key))
+    this.axisTests.delete(key)
+    const spm = lim.on ? effectiveSpm(st, this.motion.spm, lim) : 0
+    // A state she never gave a depth keeps the default one, which the limits may not allow.
+    const depth = clamp(st.depth, lim.minDepth, lim.maxDepth)
+    const pos = clamp(st.pos, depth / 2, 100 - depth / 2)
+    if (spm === 0)
+      this.axisOut.still(key)
+    else
+      this.axisOut.set(key, { spm, depth, pos, shape: st.shape, phase: st.phase })
+  }
+
   // ─── Session ──────────────────────────────────────────────────────────────
 
   /** Start a session (or, while one runs and the motion was lost, take it back). */
@@ -539,6 +815,7 @@ export class Playmate {
     this.played.clear()
     this.overview = ''
     this.playNote = ''
+    this.axesTold = this.countedAxes()
     this.videoId = null
     this.brainState = 'idle'
     this.brainError = ''
@@ -570,7 +847,7 @@ export class Playmate {
     const c = this.ctx.motion.take()
     this.control = c
     if (!c) {
-      this.sys('Could not take the stroke generator', true)
+      this.sys('Could not take the stroke generator. After a Stop in playhound, press Start or Allow there, then try again.', true)
     }
     else {
       this.pushMotion()
@@ -586,6 +863,7 @@ export class Playmate {
     this.running = false
     this.cutAll()
     this.clearEdge()
+    this.stopAxes()
     try {
       this.control?.release()
     }
@@ -604,11 +882,13 @@ export class Playmate {
 
   /** Panic: the host already released the generator. Stop talking, listening and thinking. */
   panic() {
+    this.stopAxes()
     this.ears.cancel()
     if (this.running)
       this.stop('Panic: session stopped')
     else
       this.cutAll()
+    this.emit()
   }
 
   /** Barge-in: cut speech and the turn in flight. */
@@ -650,6 +930,7 @@ export class Playmate {
     if (isSafeWord(text, s.safeWord.trim() || 'red')) {
       // Stop first, then let the character check in.
       this.safeHold = true
+      this.stopAxes()
       this.clearEdge()
       this.motion = { ...this.motion, spm: 0 }
       this.pushMotion()
@@ -877,12 +1158,25 @@ export class Playmate {
       void this.playVideo(r.play)
     // While her video plays, its script has the device: movement tags wait.
     const scripted = r.play !== null || this.videoPlaying()
-    if (r.edge && !scripted)
+    // A later speed tag clears r.stop, but [stop] still brings every axis to centre.
+    const stopped = moves.some(m => m.kind === 'stop')
+    if (stopped)
+      this.stopAxes()
+    // A movement tag ends an edge hold early: the axes come back with the stroke.
+    let resume = false
+    if (r.edge && !scripted) {
       this.startEdge()
-    else if (r.moved && this.edgeUntil)
+    }
+    else if (r.moved && this.edgeUntil) {
       this.clearEdge()
+      resume = true
+    }
     if (r.changed && !scripted)
-      this.pushMotion()
+      this.pushMotion(resume)
+    // A stop in the same call wins over axis tags next to it.
+    // A [play] still on its way holds the axes too, though videoPlaying() isn't true yet.
+    if (!scripted && !this.scriptBusy() && !stopped && this.axesActive() && this.control?.active)
+      this.moveAxes(moves)
     this.emit()
     if (playing)
       return 'video'
@@ -910,7 +1204,8 @@ export class Playmate {
     this.sys(`Session extended by ${this.sessionMin() - before} min (now ${this.sessionMin()} min)`)
   }
 
-  private pushMotion() {
+  /** `resume`: an edge hold just ended, so every running axis comes back, not only those that follow the stroke's speed. */
+  private pushMotion(resume = false) {
     const c = this.control
     if (!c?.active)
       return
@@ -919,17 +1214,23 @@ export class Playmate {
     c.set({ ...(edging ? {} : { spm: m.spm }), depth: m.depth / 100, center: m.pos / 100, shape: m.shape })
     if (edging || m.spm === 0)
       c.hold()
+    for (const k of AXIS_KEYS) {
+      if (resume ? this.axisRuns(k) : this.axes[k].ratio !== null)
+        this.pushAxis(k)
+    }
   }
 
   private startEdge() {
     const ms = this.settings().edgeSeconds * 1000
     this.clearEdge()
     this.edgeUntil = Date.now() + ms
+    // The axes keep what she asked for and pick it up again when the hold ends.
+    this.axisOut.stopAll()
     void this.awards.count('edges')
     this.edgeTimer = setTimeout(() => {
       this.edgeTimer = null
       this.edgeUntil = 0
-      this.pushMotion()
+      this.pushMotion(true)
       this.emit()
     }, ms)
   }
@@ -944,6 +1245,7 @@ export class Playmate {
   // ─── Lead mode ────────────────────────────────────────────────────────────
 
   private tick() {
+    this.guardAxes()
     if (!this.running || this.safeHold)
       return
     const s = this.settings()
@@ -1045,6 +1347,10 @@ export class Playmate {
   }
 
   dispose() {
+    this.offPlayer?.()
+    this.offSettings?.()
+    this.stopAxes()
+    this.axisOut.release()
     this.ears.dispose()
     this.stop('playmate switched off')
     clearInterval(this.tickTimer)

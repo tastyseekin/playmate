@@ -34,9 +34,37 @@ Her replies carry small tags that playhound turns into motion when the sentence 
 | `[play WHAT]` | put on a video (see below) |
 | `[end]` | end the session |
 
+With **Extra axes** on, she has more tags for the other axes (see [Extra axes](#extra-axes-off-by-default)).
+
 Everything stays inside your limits: her own movement limits in the settings, and playhound's speed ceiling on top of them. **Esc** (panic) stops everything, and the safe word (`red` by default) makes her stop and check in.
 
 **Lead mode** lets her run the session: she speaks up when you're quiet, builds it up and winds it down. You can ask her for more time.
+
+## Extra axes (off by default)
+
+By default she moves only the stroke (up and down). With **Extra axes** switched on in Settings, she can also move twist, roll, pitch, surge and sway, on a device that has them.
+
+It is off twice. The master switch is in Settings, and each axis has its own switch in the panel's **Axes** view. She can't see which axes your device has, so you tell her: **Your device**, at the top of the Axes view, is **SR6** (all axes, the default) or **OSR2** (stroke, twist, roll, pitch). OSR2 has no surge and sway, so those two cards are folded and unavailable ("Not on OSR2"): she is not told about them, nothing is sent to them and they can't be tested. Your limits for them are kept and come back when you switch to SR6.
+
+For each axis you set limits in the Axes view: the fastest speed (cycles per minute, 30 by default), and the smallest and largest swing in percent (10 and 50 by default). They are enforced in the app, whatever she asks for, and playhound's own range and speed ceiling still apply. A **Test** button moves just that axis within its limits. An axis that is off folds to one row; switch it on and it opens (or open it yourself to set its limits first).
+
+Below the cards, **Preview** shows playhound's 3D emulator for your device, moving the axis you touched last at the most she could ever do with your limits: her fastest speed and widest swing. Under it, one sentence per open axis says the same in words (for example "Twist: swings between 10% and 50% of its range, up to 30 cycles a minute."). **Pause** sits beside it. The 3D view loads only when you open an axis; if it can't load, a short note says so and the sentences stay. The preview is only a picture of your own settings: it never reads what the device is doing, never moves it, and works while something plays. It stays still if your system asks for less motion.
+
+She uses the axes you switch on without being asked, gently and inside your limits, and she is told when you switch one on or off, so she picks it up in her next reply.
+
+- `[twist speed 20 depth 40]` sets one axis. `[roll speed x0.5 phase 25]` makes it follow the stroke at half its speed (`x0.5`), with a phase offset.
+- `[twist still]` holds that axis still.
+- `[pattern circle]` moves several axes together as a named pattern (also `figure8`, `rock`, `swirl`, `off`). `[axes off]` brings every extra axis to the centre and keeps it still.
+
+The tags are never spoken.
+
+**Safety:** **Esc**, the safe word and `[stop]` bring every extra axis to the centre and keep it still. `[edge]` holds them at the centre. Her scripted videos play as they are, and axis tags are ignored while one plays. Ending the session or losing the device eases them to the centre.
+
+It needs playhound 2.4.3 or newer (plugin API 13), a connected device, and the axes switched on in playhound's own device settings. Without those the Axes view says there is no axis output right now, and nothing moves (the preview still works). An axis you switched on here but playhound has off says so on its card.
+
+A Stop in playhound (its Stop button, the gamepad, the phone remote, a cool-down or the idle cut-off) takes the stroke and the axes from her. She moves nothing until you press Start or Allow there, or start a mood; then press **Take back** here. A script on a playing video still moves the device, and panic stops everything.
+
+**Privacy:** the only new thing sent anywhere is a few more lines in the prompt that already goes to the brain you chose. Nothing else leaves the app.
 
 ## Your library (off by default)
 
@@ -67,3 +95,5 @@ A few of her own, in playhound's **Stats → Achievements**: your first session,
 ## Licence
 
 MIT. Use and share it at your own risk; it's adult software that moves a device.
+
+The Axes preview includes the OSR emulator, [osr-emu](https://github.com/ayvasoftware/osr-emu) (MIT, its licence is in the zip as `osr-emu.LICENSE.txt`).
